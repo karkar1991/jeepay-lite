@@ -1,0 +1,286 @@
+import { dayKey, isValidMmPhone, mmk, normalizePhone } from "./format";
+import { findOrder, getChannelForProvider, getStore, save, touch } from "./store";
+import { PROVIDERS, type Order, type Provider } from "./types";
+
+export type ActionResult = {
+  ok: boolean;
+  message: string;
+  /** Suggested HTTP status for API routes wrapping this action. */
+  code?: number;
+  order?: Order;
+  receipt?: { senderPhone: string; txnId: string; amount: number };
+};
+
+const MAX_ATTEMPTS = 3;
+
+function randomDigits(length: number): string {
+  return Array.from({ length }, () => Math.floor(Math.random() * 10)).join("");
+}
+
+function newRef(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
+  const chunk = (len: number) =>
+    Array.from({ length: len }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");
+  return `CUR-${chunk(7)}-${chunk(4)}`;
+}
+
+function feeFor(provider: Provider, amount: number): number {
+  const channel = getChannelForProvider(provider);
+  const percent = channel?.feePercent ?? 1.8;
+  return Math.round((amount * percent) / 100);
+}
+
+export function createOrder(input: {
+  merchantId?: string;
+  provider?: Provider;
+  amount?: number;
+  description?: string;
+}): ActionResult {
+  const store = getStore();
+  const merchant = store.merchants.find((m) => m.id === (input.merchantId ?? "m_curment")) ?? store.merchants[0];
+  if (!merchant) return { ok: false, code: 404, message: "Merchant not found" };
+
+  const provider = (input.provider ?? "KBZPay") as Provider;
+  if (!PROVIDERS.includes(provider)) {
+    return { ok: false, code: 400, message: "provider must be KBZPay, Wave or AYA" };
+  }
+
+  const channel = getChannelForProvider(provider);
+  if (!channel) return { ok: false, code: 409, message: `${provider} is not configured for collection` };
+  if (!channel.enabled) {
+    return {
+      ok: false,
+      code: 409,
+      message: `${provider} is turned off in Payment setup — no new checkouts can be created for it`,
+    };
+  }
+
+  const amount = Math.round(Number(input.amount) || 0);
+  if (!Number.isFinite(amount) || amount < channel.minAmount || amount > channel.maxAmount) {
+    return {
+      ok: false,
+      code: 400,
+      message: `Amount must be between ${mmk(channel.minAmount)} and ${mmk(channel.maxAmount)} for ${provider}`,
+    };
+  }
+
+  const now = new Date();
+  const ref = newRef();
+
+  const order: Order = {
+    ref,
+    merchantId: merchant.id,
+    provider,
+    amount,
+    fee: feeFor(provider, amount),
+    status: "pending",
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 30 * 60000).toISOString(),
+    description: input.description?.trim() || "Demo checkout",
+    payment: { attempts: 0 },
+    timeline: [
+      {
+        at: now.toISOString(),
+        label: "Order created",
+        detail: `${provider} · ${getChannelForProvider(provider)?.accountNo ?? "—"}`,
+      },
+    ],
+  };
+
+  store.orders.unshift(order);
+  save();
+  return { ok: true, message: "Order created", order };
+}
+
+export function recordPayment(ref: string, options: { simulateFailure?: boolean } = {}): ActionResult {
+  const order = findOrder(ref);
+  if (!order) return { ok: false, message: "Order not found" };
+  if (order.status === "successful" || order.status === "refunded") {
+    return { ok: false, message: "This order is already paid" };
+  }
+  if (order.status === "failed") return { ok: false, message: "This order is closed" };
+  if (order.status === "expired") return { ok: false, message: "This order expired — ask the merchant for a new one" };
+
+  // One transfer report per checkout: re-recording would mint fresh details and
+  // reset the match window, letting a payer retry past the 3-attempt lockout.
+  if (order.payment.recordedAt || order.payment.txnId) {
+    return {
+      ok: false,
+      message: "A transfer is already recorded for this checkout — only one report is allowed per order",
+    };
+  }
+
+  if (options.simulateFailure) {
+    order.status = "failed";
+    order.payment.lastError = "Payer reported a failed transfer";
+    touch(order, "Payment failed", "Simulated failed transfer at the wallet app");
+    save();
+    return { ok: false, message: "Payment marked as failed", order };
+  }
+
+  const senderPhone = `09${Math.random() < 0.5 ? "7" : "9"}${randomDigits(8)}`;
+  const txnId = `5${randomDigits(11)}`;
+
+  order.payment = {
+    ...order.payment,
+    senderPhone,
+    txnId,
+    recordedAt: new Date().toISOString(),
+    lastError: undefined,
+  };
+  if (order.status === "pending") order.status = "awaiting_verification";
+  touch(order, "Payer recorded a transfer", `${senderPhone} · txn …${txnId.slice(-5)}`);
+  save();
+
+  return {
+    ok: true,
+    message: "Demo transfer recorded",
+    order,
+    receipt: { senderPhone, txnId, amount: order.amount },
+  };
+}
+
+export function verifyPayment(ref: string, input: { senderPhone: string; last5: string }): ActionResult {
+  const order = findOrder(ref);
+  if (!order) return { ok: false, message: "Order not found" };
+
+  if (order.status === "successful" || order.status === "refunded") {
+    return { ok: false, message: "This payment is already verified" };
+  }
+  if (order.status === "failed") return { ok: false, message: "This order is closed after failed verification" };
+  if (order.status === "expired") return { ok: false, message: "This order expired" };
+  if (order.status === "pending" || !order.payment.txnId) {
+    return { ok: false, message: "Record the transfer on step 01 first" };
+  }
+
+  if (!isValidMmPhone(input.senderPhone)) {
+    return { ok: false, message: "Sender number must start with 09 and have 9–11 digits" };
+  }
+  const last5 = (input.last5 || "").replace(/\D/g, "");
+  if (last5.length !== 5) {
+    return { ok: false, message: "Enter exactly the last 5 digits of the transaction ID" };
+  }
+
+  const expectedPhone = normalizePhone(order.payment.senderPhone ?? "");
+  const expectedLast5 = (order.payment.txnId ?? "").slice(-5);
+  const phoneOk = normalizePhone(input.senderPhone) === expectedPhone;
+  const digitsOk = last5 === expectedLast5;
+  order.payment.attempts += 1;
+
+  if (phoneOk && digitsOk) {
+    order.status = "successful";
+    order.fee = feeFor(order.provider, order.amount);
+    order.payment.verifiedAt = new Date().toISOString();
+    order.payment.verifiedBy = "auto";
+    order.payment.lastError = undefined;
+    touch(order, "Payment verified", "Sender number and last 5 transaction digits matched");
+    save();
+    return { ok: true, message: "Payment verified", order };
+  }
+
+  const problems: string[] = [];
+  if (!phoneOk) problems.push("sender number does not match");
+  if (!digitsOk) problems.push("last 5 transaction digits do not match");
+  const remaining = Math.max(0, MAX_ATTEMPTS - order.payment.attempts);
+  const detail =
+    remaining > 0
+      ? `Mismatch (${problems.join(", ")}) · ${order.payment.attempts}/${MAX_ATTEMPTS} attempts used`
+      : `Mismatch (${problems.join(", ")}) · attempts exhausted`;
+
+  order.payment.lastError = detail;
+  touch(order, "Verification failed", detail);
+
+  if (remaining === 0) {
+    order.status = "failed";
+    touch(order, "Payment failed", "Verification attempts exhausted — please contact the merchant");
+  }
+
+  save();
+  return {
+    ok: false,
+    message:
+      remaining > 0
+        ? `Details do not match the recorded transfer. ${remaining} attempt${remaining === 1 ? "" : "s"} left.`
+        : "Details do not match. This order is now closed.",
+    order,
+  };
+}
+
+export function keepPending(ref: string): ActionResult {
+  const order = findOrder(ref);
+  if (!order) return { ok: false, message: "Order not found" };
+  touch(order, "Payer kept the order pending", "Checkout closed without verification");
+  save();
+  return { ok: true, message: "Order left pending", order };
+}
+
+export function reviewOrder(
+  ref: string,
+  decision: "approve" | "reject",
+  note?: string,
+): ActionResult {
+  const order = findOrder(ref);
+  if (!order) return { ok: false, message: "Order not found" };
+  if (order.status !== "awaiting_verification" && order.status !== "pending") {
+    return { ok: false, message: "Only open orders can be reviewed" };
+  }
+
+  if (decision === "approve") {
+    order.status = "successful";
+    order.fee = feeFor(order.provider, order.amount);
+    order.payment.verifiedAt = new Date().toISOString();
+    order.payment.verifiedBy = "ops";
+    order.payment.lastError = undefined;
+    touch(order, "Approved by operations", note?.trim() || "Matched against the wallet statement by hand");
+    save();
+    return { ok: true, message: "Payment approved", order };
+  }
+
+  order.status = "failed";
+  order.payment.lastError = note?.trim() || "Rejected by operations — no matching transfer found";
+  touch(order, "Rejected by operations", order.payment.lastError);
+  save();
+  return { ok: true, message: "Payment rejected", order };
+}
+
+export function refundOrder(ref: string, reason?: string): ActionResult {
+  const order = findOrder(ref);
+  if (!order) return { ok: false, message: "Order not found" };
+  if (order.status !== "successful") return { ok: false, message: "Only successful payments can be refunded" };
+
+  const at = new Date().toISOString();
+  order.status = "refunded";
+  order.refund = {
+    amount: order.amount,
+    at,
+    reason: reason?.trim() || "Refund requested by merchant",
+    by: "Ops console",
+  };
+  touch(order, "Refund issued", order.refund.reason);
+  save();
+  return { ok: true, message: "Refund recorded", order };
+}
+
+export function setChannelEnabled(id: string, enabled: boolean): ActionResult {
+  const channel = getStore().channels.find((c) => c.id === id);
+  if (!channel) return { ok: false, message: "Channel not found" };
+  channel.enabled = enabled;
+  save();
+  return { ok: true, message: `${channel.provider} ${enabled ? "enabled" : "disabled"}` };
+}
+
+export function updateChannelFee(id: string, feePercent: number): ActionResult {
+  const channel = getStore().channels.find((c) => c.id === id);
+  if (!channel) return { ok: false, message: "Channel not found" };
+  if (!Number.isFinite(feePercent) || feePercent < 0 || feePercent > 20) {
+    return { ok: false, message: "Fee must be between 0 and 20 percent" };
+  }
+  channel.feePercent = Math.round(feePercent * 100) / 100;
+  save();
+  return { ok: true, message: `${channel.provider} fee set to ${channel.feePercent}%` };
+}
+
+export function todayKey(): string {
+  return dayKey(new Date());
+}

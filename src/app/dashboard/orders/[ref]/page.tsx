@@ -1,0 +1,215 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { dateTime, maskPhone, maskTxn, mmk } from "@/lib/format";
+import { getChannelForProvider, getMerchant, getStore } from "@/lib/store";
+import { STATUS_LABEL } from "@/lib/types";
+import { ReviewPanel } from "./review-panel";
+
+export const dynamic = "force-dynamic";
+
+export default async function OrderDetail({ params }: { params: Promise<{ ref: string }> }) {
+  const { ref } = await params;
+  const order = getStore().orders.find((o) => o.ref === ref);
+  if (!order) notFound();
+
+  const merchant = getMerchant(order.merchantId);
+  const channel = getChannelForProvider(order.provider);
+  const callbacks = getStore().deliveries.filter((d) => d.orderRef === order.ref);
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1 className="mono" style={{ fontSize: 18 }}>
+            {order.ref}
+          </h1>
+          <p>
+            {merchant?.name ?? "Unknown merchant"} · {order.provider} · created {dateTime(order.createdAt)}
+          </p>
+        </div>
+        <div className="actions">
+          <Link className="btn small" href="/dashboard/orders">
+            Back to orders
+          </Link>
+          <Link className="btn small primary" href={`/pay/${order.ref}`} target="_blank">
+            Open checkout
+          </Link>
+        </div>
+      </div>
+
+      <div className="detail-grid">
+        <div style={{ display: "grid", gap: 16 }}>
+          <div className="card">
+            <div className="card-head">
+              <h2>Order</h2>
+              <span className={`badge ${order.status}`} style={{ marginLeft: "auto" }}>
+                {STATUS_LABEL[order.status]}
+              </span>
+            </div>
+            <div className="card-body">
+              <dl className="kv">
+                <dt>Amount</dt>
+                <dd>
+                  <strong>{mmk(order.amount)}</strong>
+                </dd>
+                <dt>Platform fee</dt>
+                <dd>{mmk(order.fee)}</dd>
+                <dt>Net to merchant</dt>
+                <dd>{mmk(Math.max(0, order.amount - order.fee))}</dd>
+                <dt>Description</dt>
+                <dd>{order.description}</dd>
+                <dt>Payment method</dt>
+                <dd>
+                  <span className="badge provider">{order.provider}</span>{" "}
+                  <span className="muted small">{channel?.label}</span>
+                </dd>
+                <dt>Receiver account</dt>
+                <dd>
+                  {channel?.accountName ?? "—"} · <span className="mono">{channel?.accountNo ?? "—"}</span>
+                </dd>
+                <dt>Merchant</dt>
+                <dd>
+                  {merchant?.name ?? "—"} <span className="muted small">({merchant?.phone})</span>
+                </dd>
+                <dt>Created</dt>
+                <dd>{dateTime(order.createdAt)}</dd>
+                <dt>Expires</dt>
+                <dd>{dateTime(order.expiresAt)}</dd>
+                {order.refund ? (
+                  <>
+                    <dt>Refund</dt>
+                    <dd>
+                      {mmk(order.refund.amount)} · {order.refund.reason}{" "}
+                      <span className="muted small">({dateTime(order.refund.at)})</span>
+                    </dd>
+                  </>
+                ) : null}
+              </dl>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h2>Payer verification</h2>
+              <span className="sub">Sender number + last 5 transaction digits</span>
+            </div>
+            <div className="card-body">
+              {order.payment.txnId ? (
+                <dl className="kv">
+                  <dt>Sender number</dt>
+                  <dd className="mono">{order.payment.senderPhone}</dd>
+                  <dt>Transaction ID</dt>
+                  <dd className="mono">
+                    {maskTxn(order.payment.txnId)}{" "}
+                    <span className="muted small">(last 5: {order.payment.txnId.slice(-5)})</span>
+                  </dd>
+                  <dt>Recorded at</dt>
+                  <dd>{order.payment.recordedAt ? dateTime(order.payment.recordedAt) : "—"}</dd>
+                  <dt>Attempts</dt>
+                  <dd>
+                    {order.payment.attempts} / 3
+                  </dd>
+                  <dt>Verified</dt>
+                  <dd>
+                    {order.payment.verifiedAt
+                      ? `${dateTime(order.payment.verifiedAt)} · ${
+                          order.payment.verifiedBy === "ops" ? "by operations" : "auto match"
+                        }`
+                      : "Not verified"}
+                  </dd>
+                  {order.payment.lastError ? (
+                    <>
+                      <dt>Last error</dt>
+                      <dd style={{ color: "var(--bad)" }}>{order.payment.lastError}</dd>
+                    </>
+                  ) : null}
+                </dl>
+              ) : (
+                <div className="empty-state">
+                  The payer has not recorded a transfer yet. Sender details appear here after step 01 of the checkout.
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h2>Merchant callback</h2>
+              <span className="sub">Signed webhook deliveries for this order</span>
+              <div className="actions">
+                <Link className="btn small" href={`/dashboard/merchants/${order.merchantId}`}>
+                  Merchant keys
+                </Link>
+              </div>
+            </div>
+            <div className="card-body tight">
+              {callbacks.length === 0 ? (
+                <div className="empty-state">
+                  No callback sent yet. A signed <span className="mono">order.paid</span> event goes out the moment this
+                  order is verified.
+                </div>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Event</th>
+                      <th>Result</th>
+                      <th className="num">HTTP</th>
+                      <th>Sent</th>
+                      <th>Endpoint</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {callbacks.map((delivery) => (
+                      <tr key={delivery.id}>
+                        <td className="mono small">{delivery.event}</td>
+                        <td>
+                          <span
+                            className={`badge ${delivery.status === "delivered" ? "successful" : "failed"}`}
+                          >
+                            {delivery.status}
+                          </span>
+                          {delivery.error ? <div className="muted small">{delivery.error}</div> : null}
+                        </td>
+                        <td className="num">{delivery.httpStatus ?? "—"}</td>
+                        <td className="muted small">{dateTime(delivery.createdAt)}</td>
+                        <td className="mono small" style={{ overflowWrap: "anywhere" }}>
+                          {delivery.url || "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h2>Activity</h2>
+            </div>
+            <div className="card-body">
+              <ul className="timeline">
+                {[...order.timeline].reverse().map((entry, i) => (
+                  <li key={`${entry.at}-${i}`}>
+                    <div className="t-label">{entry.label}</div>
+                    <div className="t-meta">{dateTime(entry.at)}</div>
+                    {entry.detail ? <div className="t-meta">{entry.detail}</div> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <ReviewPanel
+          ref_={order.ref}
+          status={order.status}
+          amount={order.amount}
+          senderPhone={order.payment.senderPhone ? maskPhone(order.payment.senderPhone) : undefined}
+          last5={order.payment.txnId?.slice(-5)}
+        />
+      </div>
+    </>
+  );
+}
