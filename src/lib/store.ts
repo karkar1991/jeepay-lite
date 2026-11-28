@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { hashApiKey, open, secretHint, seal } from "./crypto";
-import { apiKeyPrefix, newApiKey, newWebhookSecret } from "./keys";
+import { apiKeyPrefix, newApiKey, newLedgerId, newWebhookSecret } from "./keys";
 import { seedStore } from "./seed";
 import type { Channel, Merchant, Order, Store } from "./types";
 
@@ -34,6 +34,7 @@ function migrate(store: Store): boolean {
     ["users", []],
     ["sessions", []],
     ["idempotency", []],
+    ["ledger", []],
   ] as const) {
     if (!Array.isArray(store[field])) {
       (store as unknown as Record<string, unknown>)[field] = fallback;
@@ -92,6 +93,55 @@ function migrate(store: Store): boolean {
     }
   }
 
+  // Backfill ledger entries for orders that predate the ledger. Only terminal
+  // (successful/refunded) orders produce entries; pending/failed/expired do not.
+  if (!Array.isArray(store.ledger)) {
+    store.ledger = [];
+    changed = true;
+  }
+  const existing = new Set(store.ledger.map((e) => `${e.orderRef}::${e.kind}`));
+  for (const order of store.orders) {
+    if (order.status === "successful" || order.status === "refunded") {
+      const key = `${order.ref}::order_paid`;
+      if (!existing.has(key)) {
+        store.ledger.unshift({
+          id: newLedgerId(),
+          at: order.payment.verifiedAt ?? order.updatedAt,
+          merchantId: order.merchantId,
+          orderRef: order.ref,
+          kind: "order_paid",
+          gross: order.amount,
+          fee: order.fee,
+          net: order.amount - order.fee,
+          note: `Backfilled on migration (${order.payment.verifiedBy ?? "auto"})`,
+        });
+        existing.add(key);
+        changed = true;
+      }
+    }
+    if (order.status === "refunded" && order.refund) {
+      const key = `${order.ref}::order_refunded`;
+      if (!existing.has(key)) {
+        const amount = order.refund.amount ?? order.amount;
+        const fee = order.amount > 0 ? Math.round((order.fee * amount) / order.amount) : 0;
+        store.ledger.unshift({
+          id: newLedgerId(),
+          at: order.refund.at,
+          merchantId: order.merchantId,
+          orderRef: order.ref,
+          kind: "order_refunded",
+          gross: -amount,
+          fee: -fee,
+          net: -(amount - fee),
+          note: order.refund.reason,
+          by: order.refund.by,
+        });
+        existing.add(key);
+        changed = true;
+      }
+    }
+  }
+
   return changed;
 }
 
@@ -103,8 +153,6 @@ export function getStore(): Store {
     cache = JSON.parse(raw) as Store;
   } catch {
     cache = seedStore();
-    persist(cache);
-    return cache;
   }
 
   const migrated = migrate(cache);

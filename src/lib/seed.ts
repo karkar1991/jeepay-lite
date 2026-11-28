@@ -379,6 +379,7 @@ export function seedStore(now = new Date()): Store {
     users: USERS,
     sessions: [],
     idempotency: [],
+    ledger: [],
     revision: 1,
   };
 }

@@ -116,6 +116,30 @@ export type IdempotencyRecord = {
   createdAt: string;
 };
 
+export type LedgerEntryKind = "order_paid" | "order_refunded" | "adjustment";
+
+/**
+ * Double-entry ledger row. Money movements are recorded here (not derived from
+ * order status) so balances and the platform revenue can be audited and
+ * reconciled independently. `net` is the merchant's credit for the movement
+ * (positive = money owed to the merchant, negative = money taken back).
+ */
+export type LedgerEntry = {
+  id: string;
+  at: string;
+  merchantId: string;
+  orderRef: string | null;
+  kind: LedgerEntryKind;
+  /** Gross order amount (MMK). */
+  gross: number;
+  /** Platform fee (MMK). */
+  fee: number;
+  /** Net to the merchant (gross - fee) for a payment; reversed on refund. */
+  net: number;
+  note?: string;
+  by?: string;
+};
+
 export type WebhookEvent = "order.paid" | "order.failed" | "order.refunded" | "webhook.test";
 
 export type WebhookDelivery = {
@@ -147,6 +171,7 @@ export type Store = {
   users: User[];
   sessions: Session[];
   idempotency: IdempotencyRecord[];
+  ledger: LedgerEntry[];
   revision: number;
 };
 

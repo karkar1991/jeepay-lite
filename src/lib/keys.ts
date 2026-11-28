@@ -30,3 +30,7 @@ export function newMerchantId(): string {
 export function newUserId(): string {
   return `u_${randomBytes(4).toString("hex")}`;
 }
+
+export function newLedgerId(): string {
+  return `led_${randomBytes(8).toString("hex")}`;
+}

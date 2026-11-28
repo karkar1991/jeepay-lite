@@ -1,5 +1,6 @@
 import { dayKey, isValidMmPhone, mmk, normalizePhone } from "./format";
 import { findOrder, getChannelForProvider, getStore, save, touch } from "./store";
+import { recordOrderPaid, recordOrderRefunded } from "./ledger";
 import { PROVIDERS, type Order, type Provider } from "./types";
 
 export type ActionResult = {
@@ -183,6 +184,7 @@ export function verifyPayment(ref: string, input: { senderPhone: string; last5: 
     order.payment.lastError = undefined;
     touch(order, "Payment verified", "Sender number and last 5 transaction digits matched");
     save();
+    recordOrderPaid(order, "auto");
     return { ok: true, message: "Payment verified", order };
   }
 
@@ -241,6 +243,7 @@ export function reviewOrder(
     order.payment.lastError = undefined;
     touch(order, "Approved by operations", note?.trim() || "Matched against the wallet statement by hand");
     save();
+    recordOrderPaid(order, "ops");
     return { ok: true, message: "Payment approved", order };
   }
 
@@ -266,6 +269,7 @@ export function refundOrder(ref: string, reason?: string): ActionResult {
   };
   touch(order, "Refund issued", order.refund.reason);
   save();
+  recordOrderRefunded(order, "Ops console");
   return { ok: true, message: "Refund recorded", order };
 }
 
