@@ -2,26 +2,40 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
+import type { UserRole } from "@/lib/types";
 
 type Item = { href: string; label: string; count?: number };
 
-export function SideNav({ queue }: { queue: number }) {
+export function SideNav({
+  queue,
+  role,
+  merchantId,
+}: {
+  queue: number;
+  role: UserRole;
+  merchantId?: string;
+}) {
   const pathname = usePathname();
   const params = useSearchParams();
   const status = params.get("status");
+  const ops = role === "ops";
 
   const overview: Item[] = [{ href: "/dashboard", label: "Home" }];
-  const merchants: Item[] = [{ href: "/dashboard/merchants", label: "Merchant list" }];
+  const merchants: Item[] = [
+    ops
+      ? { href: "/dashboard/merchants", label: "Merchant list" }
+      : { href: `/dashboard/merchants/${merchantId ?? ""}`, label: "API & callbacks" },
+  ];
   const orders: Item[] = [
     { href: "/dashboard/orders", label: "Payment orders" },
-    { href: "/dashboard/orders?status=awaiting_verification", label: "Verification queue", count: queue },
+    ...(ops
+      ? [{ href: "/dashboard/orders?status=awaiting_verification", label: "Verification queue", count: queue }]
+      : []),
     { href: "/dashboard/orders?status=successful", label: "Settled payments" },
     { href: "/dashboard/orders?status=refunded", label: "Refund orders" },
   ];
   const reports: Item[] = [{ href: "/dashboard/reports", label: "Reconciliation" }];
-  const system: Item[] = [
-    { href: "/dashboard/channels", label: "Payment setup" },
-  ];
+  const system: Item[] = ops ? [{ href: "/dashboard/channels", label: "Payment setup" }] : [];
 
   const isActive = (item: Item) => {
     const [path, query] = item.href.split("?");
@@ -49,8 +63,12 @@ export function SideNav({ queue }: { queue: number }) {
       {render(orders)}
       <div className="nav-group">Reports</div>
       {render(reports)}
-      <div className="nav-group">System</div>
-      {render(system)}
+      {system.length ? (
+        <>
+          <div className="nav-group">System</div>
+          {render(system)}
+        </>
+      ) : null}
     </nav>
   );
 }

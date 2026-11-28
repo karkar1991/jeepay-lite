@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
 
-/** Merchant API key. Shown once in full on the integration page, then treated as a password. */
+/** Merchant API key. Returned to the seller once, then only its hash is stored. */
 export function newApiKey(): string {
   return `mk_live_${randomBytes(16).toString("hex")}`;
 }
 
-/** Short, safe-to-display form: first 10 chars + last 4. */
+/** Lookup + display form: first 10 chars and last 4. */
 export function apiKeyPrefix(key: string): string {
   if (key.length <= 14) return key;
   return `${key.slice(0, 10)}…${key.slice(-4)}`;
@@ -21,4 +21,12 @@ export function newDeliveryId(): string {
 
 export function newEventId(): string {
   return `evt_${randomBytes(8).toString("hex")}`;
+}
+
+export function newMerchantId(): string {
+  return `m_${randomBytes(4).toString("hex")}`;
+}
+
+export function newUserId(): string {
+  return `u_${randomBytes(4).toString("hex")}`;
 }

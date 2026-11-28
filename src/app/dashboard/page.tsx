@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { getSessionUser, scopedMerchants, scopedOrders } from "@/lib/auth";
 import { dayKey, dateTime, int, mmk, shortDateTime } from "@/lib/format";
 import { summarize } from "@/lib/reports";
 import { getMerchant, getStore } from "@/lib/store";
@@ -7,20 +9,24 @@ import { PROVIDERS, STATUS_LABEL } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-export default function DashboardHome() {
+export default async function DashboardHome() {
+  const user = await getSessionUser();
+  if (!user) redirect("/login");
+
   const store = getStore();
+  const orders = scopedOrders(user);
   const today = dayKey(new Date());
-  const todayOrders = store.orders.filter((o) => dayKey(o.createdAt) === today);
+  const todayOrders = orders.filter((o) => dayKey(o.createdAt) === today);
   const todaySummary = summarize(todayOrders);
-  const queue = store.orders
+  const queue = orders
     .filter((o) => o.status === "awaiting_verification")
     .slice(0, 5);
-  const recent = store.orders.slice(0, 8);
-  const pending = store.orders.filter((o) => o.status === "pending").length;
+  const recent = orders.slice(0, 8);
+  const pending = orders.filter((o) => o.status === "pending").length;
   const successRate = todaySummary.orders
     ? Math.round((todaySummary.successful / todaySummary.orders) * 100)
     : 0;
-  const sample = store.orders.find((o) => o.ref === SAMPLE_ORDER_REF);
+  const sample = orders.find((o) => o.ref === SAMPLE_ORDER_REF);
 
   return (
     <>
@@ -34,12 +40,12 @@ export default function DashboardHome() {
               month: "long",
               year: "numeric",
             }).format(new Date())}{" "}
-            · {store.merchants.filter((m) => m.status === "active").length} active merchants
+            · {scopedMerchants(user).filter((m) => m.status === "active").length} active merchants
           </p>
         </div>
         <div className="actions">
           <Link className="btn" href="/dashboard/orders?status=awaiting_verification">
-            Review queue · {queue.length ? store.orders.filter((o) => o.status === "awaiting_verification").length : 0}
+            Review queue · {queue.length ? orders.filter((o) => o.status === "awaiting_verification").length : 0}
           </Link>
           <Link className="btn primary" href="/dashboard/reports">
             Open reconciliation
@@ -71,7 +77,7 @@ export default function DashboardHome() {
         </div>
         <div className="kpi">
           <div className="label">Awaiting verification</div>
-          <div className="value">{int(store.orders.filter((o) => o.status === "awaiting_verification").length)}</div>
+          <div className="value">{int(orders.filter((o) => o.status === "awaiting_verification").length)}</div>
           <div className="note">Payer details waiting for a match</div>
         </div>
         <div className="kpi">
@@ -269,7 +275,7 @@ export default function DashboardHome() {
         </div>
         <div className="card-body" style={{ borderTop: "1px solid var(--line)" }}>
           <p className="small muted" style={{ margin: 0 }}>
-            Latest activity: {dateTime(store.orders[0]?.createdAt ?? new Date().toISOString())} · data store{" "}
+            Latest activity: {dateTime(orders[0]?.createdAt ?? new Date().toISOString())} · data store{" "}
             <span className="code-inline">.data/store.json</span>
           </p>
         </div>

@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { createOrder, keepPending, recordPayment, verifyPayment, type ActionResult } from "@/lib/actions";
-import { findOrder } from "@/lib/store";
 import { normalizePhone } from "@/lib/format";
+import { ensureJobs } from "@/lib/jobs";
+import { clientIp, rateLimit } from "@/lib/rate-limit";
+import { findOrder } from "@/lib/store";
 import { emitOrderEvent, eventForStatus } from "@/lib/webhooks";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +15,26 @@ type Body = {
 };
 
 export async function POST(request: Request, ctx: { params: Promise<{ ref: string }> }) {
+  ensureJobs();
+
+  const ip = clientIp(request);
+  const burst = rateLimit("checkout", ip, 60, 60_000);
+  if (!burst.ok) {
+    return NextResponse.json(
+      { ok: false, message: `Too many attempts — try again in ${burst.retryAfter}s` },
+      { status: 429, headers: { "retry-after": String(burst.retryAfter) } },
+    );
+  }
+
   const { ref } = await ctx.params;
+  const perOrder = rateLimit("checkout-order", `${ip}:${ref}`, 15, 60_000);
+  if (!perOrder.ok) {
+    return NextResponse.json(
+      { ok: false, message: `Too many attempts on this checkout — try again in ${perOrder.retryAfter}s` },
+      { status: 429, headers: { "retry-after": String(perOrder.retryAfter) } },
+    );
+  }
+
   let body: Body = {};
   try {
     body = (await request.json()) as Body;
@@ -77,10 +98,10 @@ export async function POST(request: Request, ctx: { params: Promise<{ ref: strin
       result = { ok: false, message: "Unknown action" };
   }
 
-  // Merchant callbacks are signed and recorded before the response, so the
-  // delivery shows up on the next render of the order and merchant pages.
+  // Callbacks are queued and retried in the background, so a slow merchant
+  // endpoint never delays the payer's response.
   const event = result.order ? eventForStatus(result.order.status) : null;
-  const delivery = event ? await emitOrderEvent(result.order!.ref, event) : null;
+  const delivery = event ? emitOrderEvent(result.order!.ref, event) : null;
 
   return NextResponse.json(
     {
@@ -90,9 +111,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ ref: strin
       attempts: result.order?.payment.attempts,
       lastError: result.order?.payment.lastError ?? null,
       receipt: result.receipt,
-      callback: delivery
-        ? { event: delivery.event, status: delivery.status, httpStatus: delivery.httpStatus ?? null }
-        : null,
+      callback: delivery ? { event: delivery.event, status: delivery.status, id: delivery.id } : null,
     },
     { status: result.ok ? 200 : 400 },
   );

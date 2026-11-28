@@ -39,6 +39,13 @@ export function createOrder(input: {
   const store = getStore();
   const merchant = store.merchants.find((m) => m.id === (input.merchantId ?? "m_curment")) ?? store.merchants[0];
   if (!merchant) return { ok: false, code: 404, message: "Merchant not found" };
+  if (merchant.status !== "active") {
+    return {
+      ok: false,
+      code: 403,
+      message: `Merchant ${merchant.name} is ${merchant.status} — new checkouts are blocked`,
+    };
+  }
 
   const provider = (input.provider ?? "KBZPay") as Provider;
   if (!PROVIDERS.includes(provider)) {

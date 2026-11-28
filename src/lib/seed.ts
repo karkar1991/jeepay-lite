@@ -1,6 +1,7 @@
+import { hashApiKey, newPasswordHash, seal, secretHint } from "./crypto";
 import { dayKey } from "./format";
 import { apiKeyPrefix, newApiKey, newWebhookSecret } from "./keys";
-import type { Channel, Merchant, Order, OrderStatus, Provider, Store } from "./types";
+import type { Channel, Merchant, Order, OrderStatus, Provider, Store, User } from "./types";
 
 /** Deterministic PRNG so the demo dataset is stable between restarts. */
 function mulberry32(seed: number) {
@@ -16,7 +17,12 @@ function mulberry32(seed: number) {
 
 type SeedMerchant = Omit<
   Merchant,
-  "apiKey" | "apiKeyPrefix" | "apiKeyCreatedAt" | "webhookSecret" | "webhookEnabled"
+  | "apiKeyHash"
+  | "apiKeyPrefix"
+  | "apiKeyCreatedAt"
+  | "webhookSecret"
+  | "webhookSecretHint"
+  | "webhookEnabled"
 > & { webhookEnabled?: boolean };
 
 const MERCHANT_SEEDS: SeedMerchant[] = [
@@ -73,15 +79,42 @@ const MERCHANT_SEEDS: SeedMerchant[] = [
 
 const MERCHANTS: Merchant[] = MERCHANT_SEEDS.map((seed) => {
   const apiKey = newApiKey();
+  const secret = newWebhookSecret();
   return {
     ...seed,
-    apiKey,
+    apiKeyHash: hashApiKey(apiKey),
     apiKeyPrefix: apiKeyPrefix(apiKey),
     apiKeyCreatedAt: seed.joinedAt,
-    webhookSecret: newWebhookSecret(),
+    webhookSecret: seal(secret),
+    webhookSecretHint: secretHint(secret),
     webhookEnabled: seed.webhookEnabled ?? Boolean(seed.webhookUrl),
   };
 });
+
+/** Demo password for the seeded accounts (shown on the login page in demo mode). */
+export const DEMO_PASSWORD = "demo1234";
+
+const USERS: User[] = [
+  {
+    id: "u_ops",
+    email: "ops@jeepay.local",
+    name: "May Thu",
+    role: "ops",
+    active: true,
+    createdAt: "2025-01-05T03:00:00.000Z",
+    ...newPasswordHash(DEMO_PASSWORD),
+  },
+  {
+    id: "u_curment",
+    email: "curment@jeepay.local",
+    name: "Thiri Aung",
+    role: "merchant",
+    merchantId: "m_curment",
+    active: true,
+    createdAt: "2025-06-14T03:00:00.000Z",
+    ...newPasswordHash(DEMO_PASSWORD),
+  },
+];
 
 const CHANNELS: Channel[] = [
   {
@@ -338,7 +371,16 @@ export function seedStore(now = new Date()): Store {
 
   orders.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 
-  return { orders, channels: CHANNELS, merchants: MERCHANTS, deliveries: [] };
+  return {
+    orders,
+    channels: CHANNELS,
+    merchants: MERCHANTS,
+    deliveries: [],
+    users: USERS,
+    sessions: [],
+    idempotency: [],
+    revision: 1,
+  };
 }
 
 export function seedDayKeys(now = new Date()): string[] {

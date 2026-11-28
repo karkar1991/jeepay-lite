@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { open } from "./crypto";
 import { maskPhone } from "./format";
 import { newDeliveryId, newEventId } from "./keys";
 import { getMerchant, getStore, save } from "./store";
@@ -12,6 +13,11 @@ export const EVENT_LABEL: Record<WebhookEvent, string> = {
   "order.refunded": "Order refunded",
   "webhook.test": "Test event",
 };
+
+export const MAX_ATTEMPTS = 5;
+/** Retry delays after attempt 1, 2, 3, 4 (attempt 5 is the last). */
+const BACKOFF_SECONDS = [60, 300, 900, 3600];
+const DELIVERY_TIMEOUT_MS = 8000;
 
 export function eventForStatus(status: OrderStatus): OrderEvent | null {
   if (status === "successful") return "order.paid";
@@ -59,60 +65,25 @@ export function buildPayload(merchant: Merchant, event: WebhookEvent, order: Ord
   });
 }
 
-async function post(
+function newDelivery(
   merchant: Merchant,
   event: WebhookEvent,
   orderRef: string | null,
   payload: string,
-): Promise<WebhookDelivery> {
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const signature = signPayload(merchant.webhookSecret, timestamp, payload);
-  const delivery: WebhookDelivery = {
+): WebhookDelivery {
+  return {
     id: newDeliveryId(),
     merchantId: merchant.id,
     orderRef,
     event,
     url: merchant.webhookUrl ?? "",
-    status: "failed",
-    attempts: 1,
-    signature,
+    status: "queued",
+    attempts: 0,
+    maxAttempts: MAX_ATTEMPTS,
+    nextAttemptAt: new Date().toISOString(),
     payload,
     createdAt: new Date().toISOString(),
-    finishedAt: new Date().toISOString(),
   };
-
-  if (!merchant.webhookUrl) {
-    delivery.error = "No callback URL configured";
-    return delivery;
-  }
-
-  try {
-    const res = await fetch(merchant.webhookUrl, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "user-agent": "CUR-Pay-Webhooks/1.0",
-        "cur-pay-event": event,
-        "cur-pay-delivery": delivery.id,
-        "cur-pay-timestamp": timestamp,
-        "cur-pay-signature": signature,
-      },
-      body: payload,
-      signal: AbortSignal.timeout(8000),
-      cache: "no-store",
-    });
-    delivery.httpStatus = res.status;
-    const text = await res.text().catch(() => "");
-    delivery.responseSnippet = text.replace(/\s+/g, " ").trim().slice(0, 240);
-    delivery.status = res.ok ? "delivered" : "failed";
-    if (!res.ok) delivery.error = `Endpoint answered HTTP ${res.status}`;
-  } catch (error) {
-    delivery.error = error instanceof Error ? error.message : "Callback request failed";
-  } finally {
-    delivery.finishedAt = new Date().toISOString();
-  }
-
-  return delivery;
 }
 
 function record(delivery: WebhookDelivery): WebhookDelivery {
@@ -123,40 +94,162 @@ function record(delivery: WebhookDelivery): WebhookDelivery {
   return delivery;
 }
 
+/** One HTTP attempt. Mutates and returns the delivery — caller saves. */
+async function attemptDelivery(merchant: Merchant, delivery: WebhookDelivery): Promise<WebhookDelivery> {
+  const now = new Date();
+  delivery.attempts += 1;
+  delivery.lastAttemptAt = now.toISOString();
+
+  if (!merchant.webhookUrl || !merchant.webhookEnabled) {
+    delivery.status = "failed";
+    delivery.error = "Callback endpoint is disabled";
+    delivery.nextAttemptAt = undefined;
+    return delivery;
+  }
+
+  const timestamp = String(Math.floor(now.getTime() / 1000));
+  let secret: string;
+  try {
+    secret = open(merchant.webhookSecret);
+  } catch {
+    delivery.status = "failed";
+    delivery.error = "Signing secret could not be opened";
+    delivery.nextAttemptAt = undefined;
+    return delivery;
+  }
+
+  const signature = signPayload(secret, timestamp, delivery.payload);
+  delivery.signature = signature;
+  delivery.url = merchant.webhookUrl;
+
+  try {
+    const res = await fetch(merchant.webhookUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": "CUR-Pay-Webhooks/1.0",
+        "cur-pay-event": delivery.event,
+        "cur-pay-delivery": delivery.id,
+        "cur-pay-attempt": String(delivery.attempts),
+        "cur-pay-timestamp": timestamp,
+        "cur-pay-signature": signature,
+      },
+      body: delivery.payload,
+      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+      cache: "no-store",
+    });
+    delivery.httpStatus = res.status;
+    const text = await res.text().catch(() => "");
+    delivery.responseSnippet = text.replace(/\s+/g, " ").trim().slice(0, 240);
+    delivery.error = res.ok ? undefined : `Endpoint answered HTTP ${res.status}`;
+    if (res.ok) {
+      delivery.status = "delivered";
+      delivery.nextAttemptAt = undefined;
+      return delivery;
+    }
+  } catch (error) {
+    delivery.error = error instanceof Error ? error.message : "Callback request failed";
+  }
+
+  if (delivery.attempts >= delivery.maxAttempts) {
+    delivery.status = "failed";
+    delivery.nextAttemptAt = undefined;
+  } else {
+    const delay = BACKOFF_SECONDS[Math.min(delivery.attempts - 1, BACKOFF_SECONDS.length - 1)];
+    delivery.status = "queued";
+    delivery.nextAttemptAt = new Date(Date.now() + delay * 1000).toISOString();
+  }
+  return delivery;
+}
+
+type PumpState = { current: Promise<void> | null };
+const pumpState = globalThis as unknown as { __jpPump?: PumpState };
+function pump(): PumpState {
+  pumpState.__jpPump ??= { current: null };
+  return pumpState.__jpPump;
+}
+
 /**
- * Fires when an order reaches a final state. Deliveries are recorded once per
- * order + event, so repeated verification clicks cannot double-charge the endpoint.
+ * Delivers everything that is due. Automatic retries use exponential backoff
+ * (1m, 5m, 15m, 1h) and stop after MAX_ATTEMPTS; the console can resend by hand.
  */
-export async function emitOrderEvent(ref: string, event: OrderEvent): Promise<WebhookDelivery | null> {
+export async function pumpWebhookQueue(): Promise<void> {
+  const state = pump();
+  if (state.current) return state.current;
+
+  state.current = (async () => {
+    const store = getStore();
+    const now = Date.now();
+    const due = store.deliveries
+      .filter(
+        (d) =>
+          d.status === "queued" &&
+          (!d.nextAttemptAt || new Date(d.nextAttemptAt).getTime() <= now),
+      )
+      .slice(0, 5);
+
+    for (const delivery of due) {
+      const merchant = getMerchant(delivery.merchantId);
+      if (!merchant) {
+        delivery.status = "failed";
+        delivery.error = "Merchant not found";
+        delivery.nextAttemptAt = undefined;
+      } else {
+        await attemptDelivery(merchant, delivery);
+      }
+      save();
+    }
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      state.current = null;
+    });
+
+  return state.current;
+}
+
+/**
+ * Queues a callback when an order reaches a final state. Deliveries are recorded
+ * once per order + event, so repeated verification clicks cannot double-send.
+ */
+export function emitOrderEvent(ref: string, event: OrderEvent): WebhookDelivery | null {
   const store = getStore();
   const order = store.orders.find((o) => o.ref === ref);
   if (!order) return null;
+
   const merchant = getMerchant(order.merchantId);
   if (!merchant || !merchant.webhookUrl || !merchant.webhookEnabled) return null;
   if (store.deliveries.some((d) => d.orderRef === ref && d.event === event)) return null;
 
-  const delivery = await post(merchant, event, ref, buildPayload(merchant, event, order));
-  return record(delivery);
+  const delivery = record(newDelivery(merchant, event, ref, buildPayload(merchant, event, order)));
+  void pumpWebhookQueue();
+  return delivery;
 }
 
+/** Sends a sample event and waits for the first attempt so the console can report it. */
 export async function sendTestEvent(merchant: Merchant): Promise<WebhookDelivery> {
   const sample = getStore().orders.find((o) => o.merchantId === merchant.id) ?? null;
-  const delivery = await post(
-    merchant,
-    "webhook.test",
-    sample?.ref ?? null,
-    buildPayload(merchant, "webhook.test", sample),
+  const delivery = record(
+    newDelivery(merchant, "webhook.test", sample?.ref ?? null, buildPayload(merchant, "webhook.test", sample)),
   );
-  return record(delivery);
+  await attemptDelivery(merchant, delivery);
+  save();
+  return delivery;
 }
 
-/** Re-posts a stored event with a fresh timestamp and signature. */
+/** Re-posts a stored event as a new delivery with a fresh timestamp and signature. */
 export async function resendDelivery(id: string): Promise<WebhookDelivery | null> {
   const store = getStore();
   const original = store.deliveries.find((d) => d.id === id);
   if (!original) return null;
+
   const merchant = getMerchant(original.merchantId);
   if (!merchant) return null;
-  const delivery = await post(merchant, original.event, original.orderRef, original.payload);
-  return record(delivery);
+
+  const delivery = record(
+    newDelivery(merchant, original.event, original.orderRef, original.payload),
+  );
+  await attemptDelivery(merchant, delivery);
+  save();
+  return delivery;
 }

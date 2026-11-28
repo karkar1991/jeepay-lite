@@ -10,6 +10,8 @@ type Delivery = {
   status: string;
   httpStatus?: number;
   attempts: number;
+  maxAttempts: number;
+  nextAttemptAt?: string;
   error?: string;
   createdLabel: string;
   url: string;
@@ -17,37 +19,35 @@ type Delivery = {
 
 type Props = {
   merchantId: string;
-  apiKey: string;
+  apiKeyPrefix: string;
   webhookUrl: string;
-  webhookSecret: string;
   webhookEnabled: boolean;
+  webhookSecretHint: string;
+  pendingSecretHint?: string;
+  pendingActivateAt?: string;
   deliveries: Delivery[];
 };
 
-function mask(value: string): string {
-  if (value.length <= 14) return value;
-  return `${value.slice(0, 10)}••••••••${value.slice(-4)}`;
-}
+type Reveal = { label: string; value: string; note: string };
 
 export function IntegrationForm({
   merchantId,
-  apiKey,
+  apiKeyPrefix,
   webhookUrl,
-  webhookSecret,
   webhookEnabled,
+  webhookSecretHint,
+  pendingSecretHint,
+  pendingActivateAt,
   deliveries,
 }: Props) {
   const router = useRouter();
   const [, startTransition] = useTransition();
-  const [key, setKey] = useState(apiKey);
-  const [showKey, setShowKey] = useState(false);
-  const [secret, setSecret] = useState(webhookSecret);
-  const [showSecret, setShowSecret] = useState(false);
   const [url, setUrl] = useState(webhookUrl);
   const [enabled, setEnabled] = useState(webhookEnabled);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
+  const [reveal, setReveal] = useState<Reveal | null>(null);
+  const [copied, setCopied] = useState(false);
 
   async function call(action: string, extra: Record<string, unknown> = {}) {
     setBusy(action);
@@ -63,8 +63,26 @@ export function IntegrationForm({
         message?: string;
         apiKey?: string;
         webhookSecret?: string;
+        activateAt?: string;
       };
       setMessage({ ok: data.ok, text: data.message ?? (data.ok ? "Done" : "Request failed") });
+      if (data.apiKey) {
+        setReveal({
+          label: "New API key",
+          value: data.apiKey,
+          note: "Copied now — this is the only time the full key is shown.",
+        });
+      } else if (data.webhookSecret) {
+        setReveal({
+          label: "New signing secret",
+          value: data.webhookSecret,
+          note: data.activateAt
+            ? `Store it now. Callbacks keep signing with the current secret until ${new Date(
+                data.activateAt,
+              ).toLocaleString("en-GB", { timeZone: "Asia/Yangon" })}.`
+            : "Store it now — it is the only time this value is shown.",
+        });
+      }
       startTransition(() => router.refresh());
       return data;
     } catch {
@@ -75,34 +93,14 @@ export function IntegrationForm({
     }
   }
 
-  async function copy(value: string, tag: string) {
+  async function copy(value: string) {
     try {
       await navigator.clipboard.writeText(value);
-      setCopied(tag);
-      setTimeout(() => setCopied(null), 1600);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
     } catch {
-      setCopied(null);
+      setCopied(false);
     }
-  }
-
-  async function rotateKey() {
-    const data = await call("rotateKey");
-    if (data?.apiKey) {
-      setKey(data.apiKey);
-      setShowKey(true);
-    }
-  }
-
-  async function rotateSecret() {
-    const data = await call("rotateSecret");
-    if (data?.webhookSecret) {
-      setSecret(data.webhookSecret);
-      setShowSecret(true);
-    }
-  }
-
-  async function saveWebhook() {
-    await call("saveWebhook", { url, enabled });
   }
 
   return (
@@ -110,34 +108,57 @@ export function IntegrationForm({
       <div className="card">
         <div className="card-head">
           <h2>Merchant API key</h2>
-          <span className="sub">Sent as the x-api-key header on every merchant request</span>
+          <span className="sub">Sent as the x-api-key header · only a hash is stored</span>
           <div className="actions">
-            <button className="btn small" type="button" onClick={rotateKey} disabled={busy !== null}>
+            <button className="btn small" type="button" onClick={() => call("rotateKey")} disabled={busy !== null}>
               {busy === "rotateKey" ? "Rotating…" : "Rotate key"}
             </button>
           </div>
         </div>
         <div className="card-body" style={{ display: "grid", gap: 12 }}>
           <div className="key-box">
-            <span style={{ flex: 1, minWidth: 220 }}>{showKey ? key : mask(key)}</span>
-            <button className="btn small" type="button" onClick={() => setShowKey((v) => !v)}>
-              {showKey ? "Hide" : "Reveal"}
-            </button>
-            <button className="btn small" type="button" onClick={() => copy(key, "key")}>
-              {copied === "key" ? "Copied" : "Copy"}
-            </button>
+            <span style={{ flex: 1, minWidth: 220 }} className="mono">
+              {apiKeyPrefix}
+            </span>
+            <span className="badge successful">active</span>
           </div>
           <p className="small muted" style={{ margin: 0 }}>
-            This key belongs to one merchant: it can only create orders for that merchant and only read that
-            merchant&apos;s orders. Rotating it immediately invalidates the old key.
+            Keys are hashed at rest, so the console can never show an existing key again. Rotating issues a new one,
+            shown once, and invalidates the old key immediately. Each key can only create and read orders for this
+            merchant.
           </p>
         </div>
       </div>
 
+      {reveal ? (
+        <div className="card" style={{ borderColor: "var(--warn, #c9a227)" }}>
+          <div className="card-head">
+            <h2>{reveal.label}</h2>
+            <span className="sub">Shown once</span>
+            <div className="actions">
+              <button className="btn small" type="button" onClick={() => copy(reveal.value)}>
+                {copied ? "Copied" : "Copy"}
+              </button>
+              <button className="btn small ghost" type="button" onClick={() => setReveal(null)}>
+                Hide
+              </button>
+            </div>
+          </div>
+          <div className="card-body" style={{ display: "grid", gap: 8 }}>
+            <pre className="snippet" style={{ margin: 0 }}>
+              {reveal.value}
+            </pre>
+            <p className="small muted" style={{ margin: 0 }}>
+              {reveal.note}
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       <div className="card">
         <div className="card-head">
           <h2>Payment callback</h2>
-          <span className="sub">Signed POST sent when an order is paid, fails or is refunded</span>
+          <span className="sub">Signed POST, retried in the background when the endpoint fails</span>
           <div className="actions">
             <button
               className="btn small"
@@ -166,30 +187,46 @@ export function IntegrationForm({
             Deliver events for this merchant
           </label>
 
-          <div style={{ display: "grid", gap: 6 }}>
+          <div style={{ display: "grid", gap: 8 }}>
             <span className="small muted">Signing secret</span>
             <div className="key-box">
-              <span style={{ flex: 1, minWidth: 220 }}>{showSecret ? secret : mask(secret)}</span>
-              <button className="btn small" type="button" onClick={() => setShowSecret((v) => !v)}>
-                {showSecret ? "Hide" : "Reveal"}
-              </button>
-              <button className="btn small" type="button" onClick={() => copy(secret, "secret")}>
-                {copied === "secret" ? "Copied" : "Copy"}
-              </button>
-              <button className="btn small" type="button" onClick={rotateSecret} disabled={busy !== null}>
-                {busy === "rotateSecret" ? "Rotating…" : "Rotate"}
+              <span style={{ flex: 1, minWidth: 220 }} className="mono">
+                {webhookSecretHint}
+              </span>
+              <button className="btn small" type="button" onClick={() => call("rotateSecret")} disabled={busy !== null}>
+                {busy === "rotateSecret" ? "Rotating…" : "Rotate (24h grace)"}
               </button>
             </div>
+            <span className="hint">
+              Rotation is staged: the new secret is shown once, and callbacks keep signing with the current one until the
+              grace window ends, so an endpoint never goes dark mid-deploy.
+            </span>
           </div>
 
+          {pendingSecretHint && pendingActivateAt ? (
+            <div className="notice info small">
+              <strong>Pending secret {pendingSecretHint}</strong>
+              <span>
+                Activates {new Date(pendingActivateAt).toLocaleString("en-GB", { timeZone: "Asia/Yangon" })}.{" "}
+                <button
+                  className="btn small ghost"
+                  type="button"
+                  onClick={() => call("activateSecret")}
+                  disabled={busy !== null}
+                >
+                  Activate now
+                </button>
+              </span>
+            </div>
+          ) : null}
+
           <div className="inline-actions">
-            <button className="btn primary small" type="button" onClick={saveWebhook} disabled={busy !== null}>
+            <button className="btn primary small" type="button" onClick={() => call("saveWebhook", { url, enabled })} disabled={busy !== null}>
               {busy === "saveWebhook" ? "Saving…" : "Save callback"}
             </button>
             {webhookUrl ? (
               <span className="small muted">
-                Current endpoint: <span className="mono">{webhookUrl}</span> ·{" "}
-                {webhookEnabled ? "enabled" : "paused"}
+                Current endpoint: <span className="mono">{webhookUrl}</span> · {webhookEnabled ? "enabled" : "paused"}
               </span>
             ) : (
               <span className="small muted">No endpoint is set yet.</span>
@@ -207,12 +244,12 @@ export function IntegrationForm({
       <div className="card">
         <div className="card-head">
           <h2>Recent deliveries</h2>
-          <span className="sub">Newest first · failed events can be resent with a fresh signature</span>
+          <span className="sub">Automatic retries: 1m · 5m · 15m · 1h, then failed</span>
         </div>
         <div className="card-body tight">
           {deliveries.length === 0 ? (
             <div className="empty-state">
-              Nothing sent yet. Take a demo checkout through verification, or use “Send test event”.
+              Nothing sent yet. Take a checkout through verification, or use “Send test event”.
             </div>
           ) : (
             <table>
@@ -221,6 +258,7 @@ export function IntegrationForm({
                   <th>Event</th>
                   <th>Order</th>
                   <th>Result</th>
+                  <th className="num">Attempts</th>
                   <th className="num">HTTP</th>
                   <th>Sent</th>
                   <th />
@@ -232,10 +270,24 @@ export function IntegrationForm({
                     <td className="mono small">{delivery.event}</td>
                     <td className="mono small">{delivery.orderRef ?? "—"}</td>
                     <td>
-                      <span className={`badge ${delivery.status === "delivered" ? "successful" : "failed"}`}>
-                        {delivery.status}
+                      <span
+                        className={`badge ${
+                          delivery.status === "delivered"
+                            ? "successful"
+                            : delivery.status === "queued"
+                              ? "awaiting_verification"
+                              : "failed"
+                        }`}
+                      >
+                        {delivery.status === "queued" ? "retrying" : delivery.status}
                       </span>
                       {delivery.error ? <div className="muted small">{delivery.error}</div> : null}
+                      {delivery.status === "queued" && delivery.nextAttemptAt ? (
+                        <div className="muted small">retry {new Date(delivery.nextAttemptAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Yangon" })}</div>
+                      ) : null}
+                    </td>
+                    <td className="num small">
+                      {delivery.attempts}/{delivery.maxAttempts}
                     </td>
                     <td className="num">{delivery.httpStatus ?? "—"}</td>
                     <td className="muted small">{delivery.createdLabel}</td>
@@ -246,7 +298,7 @@ export function IntegrationForm({
                         disabled={busy !== null}
                         onClick={() => call("resend", { deliveryId: delivery.id })}
                       >
-                        {busy === `resend-${delivery.id}` ? "Sending…" : "Resend"}
+                        {busy === "resend" ? "Sending…" : "Resend"}
                       </button>
                     </td>
                   </tr>

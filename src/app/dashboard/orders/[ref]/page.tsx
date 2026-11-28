@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { getSessionUser, scopedOrders } from "@/lib/auth";
 import { dateTime, maskPhone, maskTxn, mmk } from "@/lib/format";
 import { getChannelForProvider, getMerchant, getStore } from "@/lib/store";
 import { STATUS_LABEL } from "@/lib/types";
@@ -9,7 +10,10 @@ export const dynamic = "force-dynamic";
 
 export default async function OrderDetail({ params }: { params: Promise<{ ref: string }> }) {
   const { ref } = await params;
-  const order = getStore().orders.find((o) => o.ref === ref);
+  const user = await getSessionUser();
+  if (!user) redirect("/login");
+
+  const order = scopedOrders(user).find((o) => o.ref === ref);
   if (!order) notFound();
 
   const merchant = getMerchant(order.merchantId);
@@ -97,7 +101,9 @@ export default async function OrderDetail({ params }: { params: Promise<{ ref: s
               {order.payment.txnId ? (
                 <dl className="kv">
                   <dt>Sender number</dt>
-                  <dd className="mono">{order.payment.senderPhone}</dd>
+                  <dd className="mono">
+                    {order.payment.senderPhone ? maskPhone(order.payment.senderPhone) : "—"}
+                  </dd>
                   <dt>Transaction ID</dt>
                   <dd className="mono">
                     {maskTxn(order.payment.txnId)}{" "}
@@ -165,9 +171,18 @@ export default async function OrderDetail({ params }: { params: Promise<{ ref: s
                         <td className="mono small">{delivery.event}</td>
                         <td>
                           <span
-                            className={`badge ${delivery.status === "delivered" ? "successful" : "failed"}`}
+                            className={`badge ${
+                              delivery.status === "delivered"
+                                ? "successful"
+                                : delivery.status === "queued"
+                                  ? "awaiting_verification"
+                                  : "failed"
+                            }`}
                           >
-                            {delivery.status}
+                            {delivery.status === "queued" ? "retrying" : delivery.status}{" "}
+                            <span className="muted small">
+                              {delivery.attempts}/{delivery.maxAttempts}
+                            </span>
                           </span>
                           {delivery.error ? <div className="muted small">{delivery.error}</div> : null}
                         </td>
@@ -202,13 +217,27 @@ export default async function OrderDetail({ params }: { params: Promise<{ ref: s
           </div>
         </div>
 
-        <ReviewPanel
-          ref_={order.ref}
-          status={order.status}
-          amount={order.amount}
-          senderPhone={order.payment.senderPhone ? maskPhone(order.payment.senderPhone) : undefined}
-          last5={order.payment.txnId?.slice(-5)}
-        />
+        {user.role === "ops" ? (
+          <ReviewPanel
+            ref_={order.ref}
+            status={order.status}
+            amount={order.amount}
+            senderPhone={order.payment.senderPhone ? maskPhone(order.payment.senderPhone) : undefined}
+            last5={order.payment.txnId?.slice(-5)}
+          />
+        ) : (
+          <div className="card" style={{ alignSelf: "start" }}>
+            <div className="card-head">
+              <h2>Review</h2>
+            </div>
+            <div className="card-body">
+              <p className="small muted" style={{ margin: 0 }}>
+                Merchant accounts can follow their orders here. Approving, rejecting and refunding transfers is done by
+                the platform&apos;s operations team, so this panel is read-only for you.
+              </p>
+            </div>
+          </div>
+        )}
       </div>
     </>
   );

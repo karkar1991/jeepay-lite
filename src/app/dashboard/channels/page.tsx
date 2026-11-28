@@ -1,10 +1,16 @@
+import { redirect } from "next/navigation";
+import { getSessionUser } from "@/lib/auth";
 import { getStore } from "@/lib/store";
 import { mmk } from "@/lib/format";
 import { ChannelControls } from "./channel-controls";
 
 export const dynamic = "force-dynamic";
 
-export default function ChannelsPage() {
+export default async function ChannelsPage() {
+  const user = await getSessionUser();
+  if (!user) redirect("/login");
+  if (user.role !== "ops") redirect("/dashboard");
+
   const store = getStore();
 
   return (

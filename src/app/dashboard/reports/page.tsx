@@ -1,14 +1,8 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { getSessionUser, scopedOrders } from "@/lib/auth";
 import { dayKey, int, mmk, num } from "@/lib/format";
-import {
-  availableMonths,
-  bucketByDay,
-  bucketByMonth,
-  firstWeekdayOffset,
-  orderMonthDays,
-  summarize,
-  summarizeAll,
-} from "@/lib/reports";
+import { firstWeekdayOffset, orderMonthDays, reportSnapshot, summarize, summarizeAll } from "@/lib/reports";
 import { getStore } from "@/lib/store";
 import { PROVIDERS, type Order } from "@/lib/types";
 
@@ -20,19 +14,28 @@ type Search = { view?: string; month?: string };
 
 export default async function ReportsPage({ searchParams }: { searchParams: Promise<Search> }) {
   const params = await searchParams;
-  const store = getStore();
-  const view = params.view === "monthly" ? "monthly" : "daily";
+  const user = await getSessionUser();
+  if (!user) redirect("/login");
 
-  const months = availableMonths(store.orders);
+  const store = getStore();
+  const orders = scopedOrders(user);
+  const view = params.view === "monthly" ? "monthly" : "daily";
+  const snapshot = reportSnapshot(
+    orders,
+    store.revision,
+    user.role === "ops" ? "all" : `merchant:${user.merchantId ?? "none"}`,
+  );
+
+  const months = snapshot.months.length ? snapshot.months : [dayKey(new Date()).slice(0, 7)];
   const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : months[0];
   const monthLabel = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric" }).format(
     new Date(`${month}-01T00:00:00Z`),
   );
 
-  const monthOrders = store.orders.filter((o) => dayKey(o.createdAt).slice(0, 7) === month);
+  const monthOrders = orders.filter((o) => dayKey(o.createdAt).slice(0, 7) === month);
   const monthSummary = summarizeAll(monthOrders);
-  const dayBuckets = bucketByDay(monthOrders);
-  const monthBuckets = bucketByMonth(store.orders);
+  const dayBuckets = snapshot.byDay;
+  const monthBuckets = snapshot.byMonth;
   const days = orderMonthDays(month);
   const offset = firstWeekdayOffset(month);
 
@@ -40,7 +43,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   for (let i = 0; i < 7; i++) {
     const key = dayKey(new Date(Date.now() - i * 86400000));
     for (const provider of PROVIDERS) {
-      const rows = store.orders.filter((o) => dayKey(o.createdAt) === key && o.provider === provider);
+      const rows = orders.filter((o) => dayKey(o.createdAt) === key && o.provider === provider);
       if (rows.length) dailyTotals.push({ period: key, provider, order: rows });
     }
   }
@@ -60,7 +63,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         <div className="actions">
           <span className="pill">
             <span className="led" />
-            Store data · {store.orders.length} orders
+            Store data · {orders.length} orders
           </span>
         </div>
       </div>

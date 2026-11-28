@@ -1,7 +1,9 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { canSeeMerchant, getSessionUser } from "@/lib/auth";
 import { dateTime, int, mmk } from "@/lib/format";
 import { getStore } from "@/lib/store";
+import { MERCHANT_STATUS_LABEL } from "@/lib/types";
 import { IntegrationForm } from "./integration-form";
 
 export const dynamic = "force-dynamic";
@@ -22,14 +24,16 @@ const VERIFY_SNIPPET = [
   "if (!fresh || expected.length !== received.length) return res.sendStatus(400);",
   'if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(received))) return res.sendStatus(400);',
   "",
+  "// Retries reuse the same body, so dedupe on x-cur-pay-delivery or the event id.",
   'if (JSON.parse(rawBody).event === "order.paid") markOrderPaid(order.ref);',
-  "res.sendStatus(200); // anything else is retried by hand from the console",
+  "res.sendStatus(200); // non-2xx is retried: 1m, 5m, 15m, 1h",
 ].join("\n");
 
 const CREATE_SNIPPET = [
   'curl -X POST "$APP_URL/api/orders" \\',
   '  -H "content-type: application/json" \\',
   '  -H "x-api-key: mk_live_…" \\',
+  '  -H "Idempotency-Key: order-88213" \\',
   '  -d \'{ "provider": "KBZPay", "amount": 58500, "description": "Cart checkout" }\'',
 ].join("\n");
 
@@ -59,7 +63,12 @@ export default async function MerchantIntegration({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  const user = await getSessionUser();
+  if (!user) redirect("/login");
+
   const { id } = await params;
+  if (!canSeeMerchant(user, id)) notFound();
+
   const store = getStore();
   const merchant = store.merchants.find((m) => m.id === id);
   if (!merchant) notFound();
@@ -76,6 +85,8 @@ export default async function MerchantIntegration({
       status: d.status,
       httpStatus: d.httpStatus,
       attempts: d.attempts,
+      maxAttempts: d.maxAttempts,
+      nextAttemptAt: d.nextAttemptAt,
       error: d.error,
       createdLabel: dateTime(d.createdAt),
       url: d.url,
@@ -92,9 +103,18 @@ export default async function MerchantIntegration({
           </p>
         </div>
         <div className="actions">
-          <Link className="btn small" href="/dashboard/merchants">
-            Back to merchants
-          </Link>
+          <span
+            className={`badge ${
+              merchant.status === "active" ? "successful" : merchant.status === "review" ? "awaiting_verification" : "failed"
+            }`}
+          >
+            {MERCHANT_STATUS_LABEL[merchant.status]}
+          </span>
+          {user.role === "ops" ? (
+            <Link className="btn small" href="/dashboard/merchants">
+              Back to merchants
+            </Link>
+          ) : null}
           <Link className="btn small" href={`/dashboard/orders?q=${encodeURIComponent(merchant.name)}`}>
             Its orders
           </Link>
@@ -112,9 +132,11 @@ export default async function MerchantIntegration({
 
       <IntegrationForm
         merchantId={merchant.id}
-        apiKey={merchant.apiKey}
+        apiKeyPrefix={merchant.apiKeyPrefix}
         webhookUrl={merchant.webhookUrl ?? ""}
-        webhookSecret={merchant.webhookSecret}
+        webhookSecretHint={merchant.webhookSecretHint}
+        pendingSecretHint={merchant.webhookSecretPendingHint}
+        pendingActivateAt={merchant.webhookSecretActivateAt}
         webhookEnabled={merchant.webhookEnabled}
         deliveries={deliveries}
       />
@@ -130,9 +152,10 @@ export default async function MerchantIntegration({
           <div className="card-body" style={{ display: "grid", gap: 12 }}>
             <p className="small muted" style={{ margin: 0 }}>
               Every request carries <span className="mono">cur-pay-timestamp</span>,{" "}
-              <span className="mono">cur-pay-signature</span> and <span className="mono">cur-pay-delivery</span>. Compute
-              the same HMAC with the signing secret and reject anything that does not match, or whose timestamp is more
-              than five minutes old.
+              <span className="mono">cur-pay-signature</span>, <span className="mono">cur-pay-delivery</span> and{" "}
+              <span className="mono">cur-pay-attempt</span>. Compute the same HMAC with the signing secret and reject
+              anything that does not match, or whose timestamp is more than five minutes old. Retries reuse the same
+              body — dedupe on the delivery id.
             </p>
             <pre className="snippet">{VERIFY_SNIPPET}</pre>
           </div>
@@ -145,11 +168,13 @@ export default async function MerchantIntegration({
           <div className="card-body" style={{ display: "grid", gap: 12 }}>
             <pre className="snippet">{CREATE_SNIPPET}</pre>
             <p className="small muted" style={{ margin: 0 }}>
-              The response returns <span className="mono">ref</span> and{" "}
-              <span className="mono">checkoutUrl</span>. <span className="mono">GET /api/orders</span> with the same key
-              lists only this merchant&apos;s orders. Unknown or missing keys get HTTP 401.
+              The response returns <span className="mono">ref</span>, <span className="mono">checkoutUrl</span> and the
+              order. <span className="mono">GET /api/orders</span> with the same key lists only this merchant&apos;s
+              orders. Unknown or missing keys get HTTP 401; creates are limited to 120 a minute.
             </p>
             <dl className="kv" style={{ gridTemplateColumns: "132px 1fr" }}>
+              <dt>Key prefix</dt>
+              <dd className="mono">{merchant.apiKeyPrefix}</dd>
               <dt>Key created</dt>
               <dd>{dateTime(merchant.apiKeyCreatedAt)}</dd>
               <dt>Last used</dt>
@@ -167,9 +192,7 @@ export default async function MerchantIntegration({
       <div className="card">
         <div className="card-head">
           <h2>Payload reference</h2>
-          <span className="sub">
-            Same shape for page renders and callbacks · payer details are masked
-          </span>
+          <span className="sub">Same shape for page renders and callbacks · payer details are masked</span>
         </div>
         <div className="card-body">
           <pre className="snippet">{EXAMPLE_PAYLOAD}</pre>

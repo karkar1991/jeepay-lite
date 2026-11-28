@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { isDemo } from "@/lib/env";
 import { getChannelForProvider, getMerchant, getStore } from "@/lib/store";
 import { Checkout } from "./checkout";
 
@@ -31,6 +32,7 @@ export default async function CheckoutPage({ params }: { params: Promise<{ ref: 
       }}
       accountName={channel?.accountName ?? "Receiver account"}
       accountNo={channel?.accountNo ?? "—"}
+      demo={isDemo()}
     />
   );
 }

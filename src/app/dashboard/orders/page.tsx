@@ -1,6 +1,8 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { getSessionUser, scopedOrders } from "@/lib/auth";
 import { mmk, shortDateTime } from "@/lib/format";
-import { getMerchant, getStore } from "@/lib/store";
+import { getMerchant } from "@/lib/store";
 import { PROVIDERS, STATUS_LABEL, type Order, type OrderStatus } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -20,13 +22,14 @@ type Search = { status?: string; provider?: string; q?: string; page?: string };
 
 export default async function OrdersPage({ searchParams }: { searchParams: Promise<Search> }) {
   const params = await searchParams;
-  const store = getStore();
+  const user = await getSessionUser();
+  if (!user) redirect("/login");
   const status = params.status && params.status !== "all" ? params.status : "";
   const provider = params.provider ?? "";
   const q = (params.q ?? "").trim().toLowerCase();
   const page = Math.max(1, Number(params.page ?? "1") || 1);
 
-  let rows: Order[] = store.orders.filter((order) => {
+  let rows: Order[] = scopedOrders(user).filter((order) => {
     if (status && order.status !== status) return false;
     if (provider && order.provider !== provider) return false;
     if (q) {

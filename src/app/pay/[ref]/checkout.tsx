@@ -26,10 +26,13 @@ export function Checkout({
   order,
   accountName,
   accountNo,
+  demo,
 }: {
   order: CheckoutOrder;
   accountName: string;
   accountNo: string;
+  /** Demo mode reveals sample test data and the simulated failure button. */
+  demo: boolean;
 }) {
   const router = useRouter();
   const [phone, setPhone] = useState("");
@@ -111,7 +114,7 @@ export function Checkout({
 
       <div className="checkout-card">
         <div className="checkout-brand">K</div>
-        <div className="checkout-kicker">Demo checkout — no real charge</div>
+        <div className="checkout-kicker">{demo ? "Demo checkout — no real charge" : "Secure checkout"}</div>
         <div className="checkout-title">Pay with {order.provider}.</div>
 
         <div className="checkout-amount">
@@ -201,16 +204,22 @@ export function Checkout({
                   onClick={() => call("record")}
                   type="button"
                 >
-                  {busy === "record" ? "Recording…" : "Record demo payment →"}
+                  {busy === "record"
+                    ? "Recording…"
+                    : demo
+                      ? "Record demo payment →"
+                      : "I have sent the transfer →"}
                 </button>
-                <button
-                  className="checkout-btn secondary"
-                  disabled={busy !== null}
-                  onClick={() => call("fail")}
-                  type="button"
-                >
-                  {busy === "fail" ? "Closing…" : "Simulate failed payment"}
-                </button>
+                {demo ? (
+                  <button
+                    className="checkout-btn secondary"
+                    disabled={busy !== null}
+                    onClick={() => call("fail")}
+                    type="button"
+                  >
+                    {busy === "fail" ? "Closing…" : "Simulate failed payment"}
+                  </button>
+                ) : null}
               </div>
             )}
 
@@ -261,23 +270,30 @@ export function Checkout({
               </label>
 
               {recorded ? (
-                <div className="demo-hint">
-                  <strong>Demo test data.</strong> Sender <span className="mono">{order.senderPhone}</span> · transaction
-                  end <span className="mono">{order.txnId?.slice(-5)}</span>.{" "}
-                  <button
-                    type="button"
-                    className="btn ghost small"
-                    style={{ padding: 0 }}
-                    onClick={() => {
-                      setPhone(order.senderPhone ?? "");
-                      setLast5(order.txnId?.slice(-5) ?? "");
-                    }}
-                  >
-                    Fill the fields
-                  </button>
-                  <br />
-                  Attempts used: {order.attempts}/3
-                </div>
+                demo ? (
+                  <div className="demo-hint">
+                    <strong>Demo test data.</strong> Sender <span className="mono">{order.senderPhone}</span> · transaction
+                    end <span className="mono">{order.txnId?.slice(-5)}</span>.{" "}
+                    <button
+                      type="button"
+                      className="btn ghost small"
+                      style={{ padding: 0 }}
+                      onClick={() => {
+                        setPhone(order.senderPhone ?? "");
+                        setLast5(order.txnId?.slice(-5) ?? "");
+                      }}
+                    >
+                      Fill the fields
+                    </button>
+                    <br />
+                    Attempts used: {order.attempts}/3
+                  </div>
+                ) : (
+                  <div className="demo-hint">
+                    Enter the sender number and the last 5 digits from your transfer receipt. Attempts used:{" "}
+                    {order.attempts}/3
+                  </div>
+                )
               ) : (
                 <div className="demo-hint">Record the transfer on step 01 to enable verification.</div>
               )}
@@ -310,7 +326,9 @@ export function Checkout({
           </>
         )}
 
-        <div className="checkout-foot">Simulation only — no real wallet connection</div>
+        <div className="checkout-foot">
+          {demo ? "Simulation only — no real wallet connection" : "Manual verification — no wallet login is stored"}
+        </div>
       </div>
     </div>
   );

@@ -1,0 +1,10 @@
+node_modules
+.next
+.data
+.logs
+.git
+.github
+*.log
+.env
+.env.local
+tsconfig.tsbuildinfo

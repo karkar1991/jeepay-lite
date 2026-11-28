@@ -1,4 +1,5 @@
-import { timingSafeEqual } from "node:crypto";
+import { hashApiKey, safeEqual } from "./crypto";
+import { apiKeyPrefix } from "./keys";
 import { getStore, save } from "./store";
 import type { Merchant } from "./types";
 
@@ -10,19 +11,20 @@ function keyFromRequest(request: Request): string | null {
   return null;
 }
 
-function sameSecret(left: string, right: string): boolean {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-/** Resolves the merchant that owns the presented API key, or null. */
+/**
+ * Resolves the merchant that owns the presented API key. Only a SHA-256 hash is
+ * stored, so a leaked store file does not leak usable keys.
+ */
 export function authenticateMerchant(request: Request): Merchant | null {
   const key = keyFromRequest(request);
   if (!key) return null;
 
   const store = getStore();
-  const merchant = store.merchants.find((m) => m.apiKey && sameSecret(m.apiKey, key));
+  const candidateHash = hashApiKey(key);
+  const prefix = apiKeyPrefix(key);
+  const merchant = store.merchants.find(
+    (m) => m.apiKeyPrefix === prefix && safeEqual(m.apiKeyHash, candidateHash),
+  );
   if (!merchant) return null;
 
   const last = merchant.apiKeyLastUsedAt ? new Date(merchant.apiKeyLastUsedAt).getTime() : 0;
@@ -31,4 +33,9 @@ export function authenticateMerchant(request: Request): Merchant | null {
     save();
   }
   return merchant;
+}
+
+/** Adds hashing to a freshly generated key so callers only touch hashes. */
+export function hashKey(key: string): string {
+  return hashApiKey(key);
 }

@@ -118,6 +118,37 @@ export function availableMonths(orders: Order[]): string[] {
   return Array.from(keys).sort().reverse();
 }
 
+export type ReportSnapshot = {
+  summaryAll: ProviderSummary[];
+  breakdown: { status: string; count: number }[];
+  months: string[];
+  byDay: Map<string, DayBucket>;
+  byMonth: Map<string, DayBucket>;
+};
+
+const snapshots = new Map<string, ReportSnapshot>();
+
+/**
+ * Aggregates are recomputed only when the store revision or the scope changes,
+ * so the reports page does not re-walk every order on each request.
+ */
+export function reportSnapshot(orders: Order[], revision: number, scopeKey: string): ReportSnapshot {
+  const key = `${scopeKey}:${revision}`;
+  const hit = snapshots.get(key);
+  if (hit) return hit;
+
+  if (snapshots.size > 12) snapshots.clear();
+  const snapshot: ReportSnapshot = {
+    summaryAll: summarizeAll(orders),
+    breakdown: statusBreakdown(orders),
+    months: availableMonths(orders),
+    byDay: bucketByDay(orders),
+    byMonth: bucketByMonth(orders),
+  };
+  snapshots.set(key, snapshot);
+  return snapshot;
+}
+
 export function statusBreakdown(orders: Order[]): { status: string; count: number }[] {
   const map = new Map<string, number>();
   for (const order of orders) map.set(order.status, (map.get(order.status) ?? 0) + 1);

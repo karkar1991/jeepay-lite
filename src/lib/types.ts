@@ -17,6 +17,8 @@ export type PaymentDetails = {
   lastError?: string;
   verifiedBy?: "auto" | "ops";
   note?: string;
+  /** Set when payer details were removed by the retention job. */
+  redactedAt?: string;
 };
 
 export type TimelineEntry = {
@@ -57,23 +59,61 @@ export type Channel = {
   mode: "Manual verification" | "Sandbox";
 };
 
+export type MerchantStatus = "active" | "review" | "suspended";
+
 export type Merchant = {
   id: string;
   name: string;
   contact: string;
   phone: string;
-  status: "active" | "review" | "suspended";
+  status: MerchantStatus;
   feePercent: number;
   joinedAt: string;
-  /** Merchant API key, sent as `x-api-key` when the merchant creates or reads its orders. */
-  apiKey: string;
+  /** SHA-256 of the API key. The plaintext key is only returned once, at rotation. */
+  apiKeyHash: string;
   apiKeyPrefix: string;
   apiKeyCreatedAt: string;
   apiKeyLastUsedAt?: string;
+  /** Sealed (`enc:v1:…`) signing secret. Never exposed in full after rotation. */
+  webhookSecret: string;
+  webhookSecretHint: string;
+  /** Sealed replacement secret, promoted after the rotation grace window. */
+  webhookSecretPending?: string;
+  webhookSecretPendingHint?: string;
+  webhookSecretActivateAt?: string;
   /** Callback endpoint that receives signed payment events. */
   webhookUrl?: string;
-  webhookSecret: string;
   webhookEnabled: boolean;
+};
+
+export type UserRole = "ops" | "merchant";
+
+export type User = {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  /** Set for merchant-role users: the only merchant they can see. */
+  merchantId?: string;
+  active: boolean;
+  passwordHash: string;
+  passwordSalt: string;
+  createdAt: string;
+  lastLoginAt?: string;
+};
+
+export type Session = {
+  id: string;
+  userId: string;
+  createdAt: string;
+  expiresAt: string;
+};
+
+export type IdempotencyRecord = {
+  merchantId: string;
+  key: string;
+  orderRef: string;
+  createdAt: string;
 };
 
 export type WebhookEvent = "order.paid" | "order.failed" | "order.refunded" | "webhook.test";
@@ -84,16 +124,19 @@ export type WebhookDelivery = {
   orderRef: string | null;
   event: WebhookEvent;
   url: string;
-  status: "delivered" | "failed";
+  /** queued = waiting for the next attempt, delivered/failed = terminal. */
+  status: "queued" | "delivered" | "failed";
   attempts: number;
+  maxAttempts: number;
+  nextAttemptAt?: string;
+  lastAttemptAt?: string;
   httpStatus?: number;
   responseSnippet?: string;
   error?: string;
-  signature: string;
-  /** Exact JSON body that was signed and posted. */
+  signature?: string;
+  /** Exact JSON body that is signed and posted on every attempt. */
   payload: string;
   createdAt: string;
-  finishedAt: string;
 };
 
 export type Store = {
@@ -101,6 +144,10 @@ export type Store = {
   channels: Channel[];
   merchants: Merchant[];
   deliveries: WebhookDelivery[];
+  users: User[];
+  sessions: Session[];
+  idempotency: IdempotencyRecord[];
+  revision: number;
 };
 
 export const STATUS_LABEL: Record<OrderStatus, string> = {
@@ -113,3 +160,9 @@ export const STATUS_LABEL: Record<OrderStatus, string> = {
 };
 
 export const PROVIDERS: Provider[] = ["KBZPay", "Wave", "AYA"];
+
+export const MERCHANT_STATUS_LABEL: Record<MerchantStatus, string> = {
+  active: "Active",
+  review: "In review",
+  suspended: "Suspended",
+};

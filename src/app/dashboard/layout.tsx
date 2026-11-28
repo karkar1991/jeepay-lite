@@ -1,12 +1,31 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { getSessionUser, ROLE_LABEL } from "@/lib/auth";
+import { isDemo } from "@/lib/env";
+import { ensureJobs } from "@/lib/jobs";
 import { getStore } from "@/lib/store";
+import { LogoutButton } from "./logout-button";
 import { SideNav } from "./side-nav";
 
 export const dynamic = "force-dynamic";
 
-export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
+  ensureJobs();
+
+  const user = await getSessionUser();
+  if (!user) redirect("/login");
+
   const store = getStore();
-  const queue = store.orders.filter((o) => o.status === "awaiting_verification").length;
+  const scope = user.role === "ops" ? null : user.merchantId;
+  const queue = store.orders.filter(
+    (o) => o.status === "awaiting_verification" && (!scope || o.merchantId === scope),
+  ).length;
+  const initials = user.name
+    .split(/\s+/)
+    .map((part) => part[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
 
   return (
     <div className="shell">
@@ -19,12 +38,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </span>
         </Link>
 
-        <SideNav queue={queue} />
+        <SideNav queue={queue} role={user.role} merchantId={user.merchantId} />
 
         <div className="sidebar-foot">
-          <strong style={{ color: "var(--ink)" }}>Sandbox workspace</strong>
+          <strong style={{ color: "var(--ink)" }}>{isDemo() ? "Sandbox workspace" : "Live workspace"}</strong>
           <br />
-          Payments are simulated. No wallet credentials are stored or automated.
+          {isDemo()
+            ? "Payments are simulated. No wallet credentials are stored or automated."
+            : "Manual verification only — operations approve or reject each transfer."}
         </div>
       </aside>
 
@@ -36,10 +57,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           <div className="spacer" />
           <span className="pill">
             <span className="led" />
-            Simulation mode
+            {isDemo() ? "Simulation mode" : "Live mode"}
           </span>
           <span className="pill">KBZPay · Wave · AYA</span>
-          <span className="avatar">KT</span>
+          <span className="avatar" title={`${user.name} · ${ROLE_LABEL[user.role]}`}>
+            {initials}
+          </span>
+          <LogoutButton />
         </header>
         <div className="content">{children}</div>
       </div>
