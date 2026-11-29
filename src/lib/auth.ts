@@ -68,18 +68,44 @@ export function scopedMerchants(user: User): Merchant[] {
 }
 
 /**
- * Cookie-authenticated mutations must come from this origin. Requests without
- * an Origin header (curl, server-to-server) are allowed — they carry no cookie
- * unless the caller sends one deliberately.
+ * Cookie-authenticated mutations must come from this origin.
+ *
+ * The comparison is header-based on purpose. Behind a dev proxy, tunnel or
+ * reverse proxy Next.js rebuilds `request.url` from the internal listener
+ * (`http://localhost:3000/...`), so comparing against it rejects genuine
+ * same-origin posts made through the public host. `sec-fetch-site` is set by
+ * the browser and cannot be forged by page scripts; requests without it
+ * (curl, server-to-server) carry no cookie unless the caller sends one.
  */
 export function isSameOrigin(request: Request): boolean {
   const site = request.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none") return false;
+  if (site === "same-origin" || site === "none") return true;
+  if (site) return false;
 
   const origin = request.headers.get("origin");
   if (!origin) return true;
+
+  let originHost: string;
   try {
-    return new URL(origin).host === new URL(request.url).host;
+    originHost = new URL(origin).host.toLowerCase();
+  } catch {
+    return false;
+  }
+
+  const candidates = [
+    request.headers.get("x-forwarded-host"),
+    request.headers.get("host"),
+  ];
+  for (const value of candidates) {
+    if (!value) continue;
+    // Proxies may send a comma-separated chain; any matching hop is fine.
+    for (const hop of value.split(",")) {
+      if (hop.trim().toLowerCase() === originHost) return true;
+    }
+  }
+
+  try {
+    return new URL(request.url).host.toLowerCase() === originHost;
   } catch {
     return false;
   }
