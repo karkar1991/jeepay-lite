@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSessionUser, scopedMerchants, scopedOrders } from "@/lib/auth";
+import { isDemo } from "@/lib/env";
 import { dayKey, dateTime, int, mmk, shortDateTime } from "@/lib/format";
 import { summarize } from "@/lib/reports";
 import { getMerchant, getStore } from "@/lib/store";
@@ -53,14 +54,25 @@ export default async function DashboardHome() {
         </div>
       </div>
 
-      <div className="notice warn">
-        <strong>Demo environment.</strong>
-        <span>
-          Every transfer on this system is a simulation: payers describe a transfer, the platform matches the sender
-          number and the last 5 digits against the statement record. No bank or wallet API keys are used, and no wallet
-          credentials are stored or automated.
-        </span>
-      </div>
+      {isDemo() ? (
+        <div className="notice warn">
+          <strong>Demo environment.</strong>
+          <span>
+            Every transfer on this system is a simulation: payers describe a transfer, the platform matches the sender
+            number and the last 5 digits against the statement record. No bank or wallet API keys are used, and no
+            wallet credentials are stored or automated.
+          </span>
+        </div>
+      ) : (
+        <div className="notice info">
+          <strong>Live operations.</strong>
+          <span>
+            Payers enter the sender number and transaction ID from their own receipt. Operations confirm each transfer
+            against the imported wallet statement before settlement. No bank or wallet API keys are used, and no wallet
+            credentials are stored or automated.
+          </span>
+        </div>
+      )}
 
       <div className="grid kpi">
         <div className="kpi">

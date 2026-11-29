@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createOrder, keepPending, recordPayment, verifyPayment, type ActionResult } from "@/lib/actions";
+import { isDemo } from "@/lib/env";
 import { normalizePhone } from "@/lib/format";
 import { ensureJobs } from "@/lib/jobs";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
@@ -11,6 +12,7 @@ export const dynamic = "force-dynamic";
 type Body = {
   action?: "record" | "fail" | "verify" | "autoverify" | "pending" | "renew";
   senderPhone?: string;
+  txnId?: string;
   last5?: string;
 };
 
@@ -42,6 +44,15 @@ export async function POST(request: Request, ctx: { params: Promise<{ ref: strin
     body = {};
   }
 
+  // Demo-only helpers are refused server-side in live mode, not just hidden in
+  // the UI. A live deployment must not let a payer auto-verify or fail an order.
+  if (!isDemo() && (body.action === "autoverify" || body.action === "fail" || body.action === "renew")) {
+    return NextResponse.json(
+      { ok: false, message: "That action is only available in demo mode" },
+      { status: 403 },
+    );
+  }
+
   // "Start a new demo order" from the checkout page reuses this order's merchant and
   // amount, so channel limits and enable/disable are applied by createOrder.
   if (body.action === "renew") {
@@ -67,7 +78,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ ref: strin
   let result: ActionResult;
   switch (body.action) {
     case "record":
-      result = recordPayment(ref);
+      result = recordPayment(ref, { senderPhone: body.senderPhone, txnId: body.txnId });
       break;
     case "fail":
       result = recordPayment(ref, { simulateFailure: true });
@@ -113,6 +124,6 @@ export async function POST(request: Request, ctx: { params: Promise<{ ref: strin
       receipt: result.receipt,
       callback: delivery ? { event: delivery.event, status: delivery.status, id: delivery.id } : null,
     },
-    { status: result.ok ? 200 : 400 },
+    { status: result.ok ? 200 : result.code ?? 400 },
   );
 }

@@ -277,6 +277,26 @@ try {
   );
   check("ops can close a stray statement line", ignored.status === 200 && ignored.data?.ok === true);
 
+  // --- a shared 5-digit suffix must not auto-confirm a different transfer ---
+  const lastFiveOrder = await post("/api/orders", { provider: "KBZPay", amount: 52341 }, withKey());
+  const lastFiveRecord = await post(`/api/checkout/${lastFiveOrder.data?.ref}`, { action: "record" }, { auth: false });
+  const originalTxn = lastFiveRecord.data?.receipt?.txnId ?? "512345678901";
+  const lookalikeTxn = `9${originalTxn.slice(1)}`;
+  const lastFiveCsv = [
+    "date,provider,sender_phone,txn_id,amount",
+    `${new Date(Date.now() - 60000).toISOString()},KBZPay,09999999999,${lookalikeTxn},52341`,
+  ].join("\n");
+  const lastFiveImport = await post(
+    "/api/reconcile/import",
+    { csv: lastFiveCsv, filename: "smoke-last5.csv" },
+    { cookie: opsCookie },
+  );
+  check(
+    "last 5 digits alone do not auto-confirm",
+    lastFiveImport.data?.matched === 0 && lastFiveImport.data?.unmatched === 1,
+    lastFiveImport.data?.message ?? "",
+  );
+
   const finalLedger = await request("/api/ledger", { cookie: opsCookie });
   check(
     "manual matches keep the ledger consistent",

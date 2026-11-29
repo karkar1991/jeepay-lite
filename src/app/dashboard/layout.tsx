@@ -45,7 +45,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
           <br />
           {isDemo()
             ? "Payments are simulated. No wallet credentials are stored or automated."
-            : "Manual verification only — operations approve or reject each transfer."}
+            : "Manual verification only — each transfer is confirmed against the imported statement."}
         </div>
       </aside>
 

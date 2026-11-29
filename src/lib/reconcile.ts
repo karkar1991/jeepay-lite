@@ -9,7 +9,10 @@ const MAX_IMPORTS = 200;
 /** An order must exist no earlier than a week before the transfer, and not after it. */
 const MAX_ORDER_AGE_MS = 7 * 86400000;
 const CLOCK_SKEW_MS = 30 * 60000;
-/** Only a transaction or sender match auto-confirms a payment; amount alone is a suggestion. */
+/**
+ * Only an exact transaction ID or a sender-number match auto-confirms a payment.
+ * Amount-only lines and 5-digit suffixes are suggestions for a human.
+ */
 const AUTO_MATCH_SCORE = 60;
 
 export type CsvProblem = { line: number; message: string };
@@ -250,8 +253,10 @@ function candidatesFor(row: {
       score = 100;
       reason = "transaction ID matches";
     } else if (txn && row.txnId && txn.slice(-5) === row.txnId.slice(-5)) {
-      score = 75;
-      reason = "last 5 transaction digits match";
+      // A shared suffix is not proof: with the provider bonus this stays below
+      // the auto-match threshold, so a human confirms it.
+      score = 50;
+      reason = "last 5 transaction digits match — confirm by hand";
     } else if (phone && row.senderPhone && phone === row.senderPhone) {
       score = 65;
       reason = "sender number matches";

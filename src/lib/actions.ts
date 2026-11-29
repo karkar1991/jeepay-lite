@@ -1,3 +1,4 @@
+import { isDemo } from "./env";
 import { dayKey, isValidMmPhone, mmk, normalizePhone } from "./format";
 import { findOrder, getChannelForProvider, getStore, save, touch } from "./store";
 import { recordOrderPaid, recordOrderRefunded } from "./ledger";
@@ -101,7 +102,10 @@ export function createOrder(input: {
   return { ok: true, message: "Order created", order };
 }
 
-export function recordPayment(ref: string, options: { simulateFailure?: boolean } = {}): ActionResult {
+export function recordPayment(
+  ref: string,
+  options: { simulateFailure?: boolean; senderPhone?: string; txnId?: string } = {},
+): ActionResult {
   const order = findOrder(ref);
   if (!order) return { ok: false, message: "Order not found" };
   if (order.status === "successful" || order.status === "refunded") {
@@ -119,7 +123,12 @@ export function recordPayment(ref: string, options: { simulateFailure?: boolean 
     };
   }
 
+  const demo = isDemo();
+
   if (options.simulateFailure) {
+    if (!demo) {
+      return { ok: false, code: 403, message: "Simulated failures are only available in demo mode" };
+    }
     order.status = "failed";
     order.payment.lastError = "Payer reported a failed transfer";
     touch(order, "Payment failed", "Simulated failed transfer at the wallet app");
@@ -127,8 +136,45 @@ export function recordPayment(ref: string, options: { simulateFailure?: boolean 
     return { ok: false, message: "Payment marked as failed", order };
   }
 
-  const senderPhone = `09${Math.random() < 0.5 ? "7" : "9"}${randomDigits(8)}`;
-  const txnId = `5${randomDigits(11)}`;
+  let senderPhone: string;
+  let txnId: string;
+  if (demo) {
+    // Demo checkout invents deterministic-enough sample details for the payer.
+    senderPhone = `09${Math.random() < 0.5 ? "7" : "9"}${randomDigits(8)}`;
+    txnId = `5${randomDigits(11)}`;
+  } else {
+    // Live mode: the payer must type what is printed on their own receipt.
+    senderPhone = normalizePhone(options.senderPhone ?? "");
+    txnId = (options.txnId ?? "").replace(/\s+/g, "");
+    if (!isValidMmPhone(senderPhone)) {
+      return {
+        ok: false,
+        code: 400,
+        message: "Enter the sender wallet number from your transfer receipt (starts with 09)",
+      };
+    }
+    if (!/^\d{6,24}$/.test(txnId)) {
+      return {
+        ok: false,
+        code: 400,
+        message: "Enter the transaction ID from your transfer receipt (6–24 digits)",
+      };
+    }
+  }
+
+  // One wallet transaction may only pay one order. Without this, the same real
+  // transfer could be recorded against several checkouts before settlement.
+  const clash = getStore().orders.find(
+    (entry) =>
+      entry.ref !== order.ref && entry.provider === order.provider && entry.payment.txnId === txnId,
+  );
+  if (clash) {
+    return {
+      ok: false,
+      code: 409,
+      message: "This transaction ID is already recorded on another order",
+    };
+  }
 
   order.payment = {
     ...order.payment,
@@ -143,7 +189,9 @@ export function recordPayment(ref: string, options: { simulateFailure?: boolean 
 
   return {
     ok: true,
-    message: "Demo transfer recorded",
+    message: demo
+      ? "Demo transfer recorded"
+      : "Transfer recorded — it will be matched against the wallet statement",
     order,
     receipt: { senderPhone, txnId, amount: order.amount },
   };

@@ -20,7 +20,7 @@ export type CheckoutOrder = {
   merchantName: string;
 };
 
-type Action = "record" | "fail" | "verify" | "autoverify" | "pending";
+type Action = "record" | "fail" | "verify" | "pending";
 
 export function Checkout({
   order,
@@ -36,6 +36,7 @@ export function Checkout({
 }) {
   const router = useRouter();
   const [phone, setPhone] = useState("");
+  const [txn, setTxn] = useState("");
   const [last5, setLast5] = useState("");
   const [busy, setBusy] = useState<Action | "new" | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -57,6 +58,7 @@ export function Checkout({
       setFeedback({ ok: data.ok, text: data.message });
       if (data.ok) {
         setPhone("");
+        setTxn("");
         setLast5("");
         router.refresh();
       }
@@ -164,11 +166,13 @@ export function Checkout({
                 : order.lastError || "This payment could not be verified."}
             </div>
             <p className="small muted" style={{ marginTop: 0 }}>
-              Ask the merchant for a new checkout link, or start a new demo order below.
+              {demo ? "Ask the merchant for a new checkout link, or start a new demo order below." : "Ask the merchant for a new checkout link."}
             </p>
-            <button className="checkout-btn" disabled={busy === "new"} onClick={startNewOrder} type="button">
-              {busy === "new" ? "Creating…" : "Start a new demo order"}
-            </button>
+            {demo ? (
+              <button className="checkout-btn" disabled={busy === "new"} onClick={startNewOrder} type="button">
+                {busy === "new" ? "Creating…" : "Start a new demo order"}
+              </button>
+            ) : null}
           </div>
         ) : (
           <>
@@ -181,7 +185,13 @@ export function Checkout({
               <span className="step-marker">01</span>
               <div>
                 <h4>Payment</h4>
-                <p>{recorded ? "Transfer recorded — continue to verification." : "Record a sample payment, then verify the receipt details."}</p>
+                <p>
+                  {recorded
+                    ? "Transfer recorded — continue to verification."
+                    : demo
+                      ? "Record a sample payment, then verify the receipt details."
+                      : "Enter the sender number and transaction ID from your transfer receipt."}
+                </p>
               </div>
             </div>
 
@@ -196,7 +206,7 @@ export function Checkout({
                   <b>…{order.txnId?.slice(-5)}</b>
                 </div>
               </div>
-            ) : (
+            ) : demo ? (
               <div style={{ display: "grid", gap: 8 }}>
                 <button
                   className="checkout-btn"
@@ -204,22 +214,53 @@ export function Checkout({
                   onClick={() => call("record")}
                   type="button"
                 >
-                  {busy === "record"
-                    ? "Recording…"
-                    : demo
-                      ? "Record demo payment →"
-                      : "I have sent the transfer →"}
+                  {busy === "record" ? "Recording…" : "Record demo payment →"}
                 </button>
-                {demo ? (
-                  <button
-                    className="checkout-btn secondary"
+                <button
+                  className="checkout-btn secondary"
+                  disabled={busy !== null}
+                  onClick={() => call("fail")}
+                  type="button"
+                >
+                  {busy === "fail" ? "Closing…" : "Simulate failed payment"}
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: "grid", gap: 10 }}>
+                <label className="field" style={{ color: "#3d4a41" }}>
+                  Sender wallet number
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="09XXXXXXXXX"
+                    value={phone}
                     disabled={busy !== null}
-                    onClick={() => call("fail")}
-                    type="button"
-                  >
-                    {busy === "fail" ? "Closing…" : "Simulate failed payment"}
-                  </button>
-                ) : null}
+                    onChange={(e) => setPhone(e.target.value)}
+                    style={{ borderRadius: 8, borderColor: "#dfe3d8", padding: "11px 12px" }}
+                  />
+                  <span className="hint">The number the transfer was sent from</span>
+                </label>
+                <label className="field" style={{ color: "#3d4a41" }}>
+                  Transaction ID
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="e.g. 512345678901"
+                    value={txn}
+                    disabled={busy !== null}
+                    onChange={(e) => setTxn(e.target.value.replace(/\s/g, ""))}
+                    style={{ borderRadius: 8, borderColor: "#dfe3d8", padding: "11px 12px" }}
+                  />
+                  <span className="hint">Printed on your {order.provider} receipt</span>
+                </label>
+                <button
+                  className="checkout-btn"
+                  disabled={busy !== null}
+                  onClick={() => call("record", { senderPhone: phone, txnId: txn })}
+                  type="button"
+                >
+                  {busy === "record" ? "Recording…" : "I have sent the transfer →"}
+                </button>
               </div>
             )}
 

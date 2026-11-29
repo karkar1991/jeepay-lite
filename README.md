@@ -28,6 +28,14 @@ npm ci
 npm run dev        # http://localhost:3002
 ```
 
+Checkout modes:
+
+- **Demo (`DEMO_MODE=true`, default)** — the server invents sample sender/transaction details, reveals them for the
+  autofill button, and allows the simulated-failure, auto-verify and new-demo-order helpers.
+- **Live (`DEMO_MODE=false`)** — the payer must enter the sender wallet number and transaction ID from their own
+  receipt. The demo helpers return `403` from the API, and payments are confirmed by operations against the imported
+  statement. No wallet login or API key is involved in either mode.
+
 Demo accounts (created by the seed, demo mode only):
 
 | Account | Email | Password | Sees |
@@ -45,7 +53,7 @@ Copy `.env.example` to `.env.local`:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `APP_SECRET` | generated `.data/app.key` | key that seals webhook signing secrets |
-| `DEMO_MODE` | `true` | reveals demo transfer data / simulated failure on the checkout |
+| `DEMO_MODE` | `true` | demo checkout: sample transfer details, simulated failure, auto-verify and new-demo-order actions |
 | `PAYER_RETENTION_DAYS` | `180` | payer phone + txn cleared from final orders after this |
 | `SECRET_GRACE_HOURS` | `24` | how long a rotated webhook secret waits before it signs |
 
@@ -105,8 +113,8 @@ curl -X POST "$APP_URL/api/reconcile/import" \
 - Required columns: `date`, `txn_id`, `amount`. Optional: `provider`, `sender_phone`. Dates accept ISO,
   `YYYY-MM-DD HH:mm` and `DD/MM/YYYY HH:mm`.
 - Lines are deduplicated by transaction id, so importing the same file twice is safe.
-- A line auto-confirms an order only when the transaction ID (or its last 5 digits), or the sender number, plus the
-  amount and wallet agree. Amount-only candidates are suggestions for a human.
+- A line auto-confirms an order only when the **exact** transaction ID or the sender number, plus the amount and
+  wallet, agree. Amount-only lines and a matching 5-digit suffix are suggestions for a human — never auto-confirmed.
 - Every match posts `order.paid` to the merchant callback and writes the double-entry ledger like a manual approval.
 - Ops close the rest from the exception queue: **match** a line to an open or expired order, or **ignore** it with a
   note. Nothing is ever derived from an order status alone.
@@ -130,7 +138,8 @@ curl -X POST "$APP_URL/api/reconcile/import" \
 | Roles | ops sees everything; merchant users are scoped to one merchant, and are read-only on orders |
 | API keys | SHA-256 at rest, prefix lookup + timing-safe compare, shown once |
 | Webhook secrets | AES-256-GCM sealed with `APP_SECRET` (or `.data/app.key`, 0600), shown once |
-| Demo helpers | the revealed test data and simulated failure disappear with `DEMO_MODE=false` |
+| Demo helpers | `DEMO_MODE=false` refuses auto-verify, simulated failure and new-demo-order at the API (403), not only in the UI |
+| Duplicate transfers | one wallet transaction ID may be recorded against only one order, per provider |
 | PII | payer phone masked in payload and UI; cleared from final orders after the retention window |
 | Abuse | per-IP/per-key fixed-window limits on login, checkout, creates, ops actions |
 

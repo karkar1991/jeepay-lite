@@ -98,9 +98,9 @@ export default async function ReconciliationPage() {
           <div className="card-body" style={{ display: "grid", gap: 10 }}>
             <dl className="kv" style={{ gridTemplateColumns: "112px 1fr" }}>
               <dt>Auto-confirm</dt>
-              <dd>Full transaction ID or the last 5 digits, or the sender number, plus the exact amount and wallet</dd>
+              <dd>Exact transaction ID or the sender number, plus the exact amount and wallet</dd>
               <dt>Suggest only</dt>
-              <dd>Same amount and an open order in the last 7 days, with no payer details to compare</dd>
+              <dd>Same amount and an open order in the last 7 days, or only the last 5 transaction digits — a human decides</dd>
               <dt>Ambiguous</dt>
               <dd>Two open orders match equally — the line stays open for operations</dd>
               <dt>Expired order</dt>
