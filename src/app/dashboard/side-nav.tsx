@@ -34,7 +34,10 @@ export function SideNav({
     { href: "/dashboard/orders?status=successful", label: "Settled payments" },
     { href: "/dashboard/orders?status=refunded", label: "Refund orders" },
   ];
-  const reports: Item[] = [{ href: "/dashboard/reports", label: "Reconciliation" }];
+  const reports: Item[] = [
+    { href: "/dashboard/reconciliation", label: "Statement matching" },
+    { href: "/dashboard/reports", label: "Reconciliation" },
+  ];
   const system: Item[] = ops ? [{ href: "/dashboard/channels", label: "Payment setup" }] : [];
 
   const isActive = (item: Item) => {

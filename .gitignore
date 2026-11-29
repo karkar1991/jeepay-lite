@@ -9,3 +9,7 @@ next-env.d.ts
 .logs
 tsconfig.tsbuildinfo
 *.tsbuildinfo
+
+# Local dev server logs
+.dev.log
+.dev.pid

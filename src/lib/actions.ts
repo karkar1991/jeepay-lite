@@ -254,6 +254,51 @@ export function reviewOrder(
   return { ok: true, message: "Payment rejected", order };
 }
 
+/**
+ * Marks an order paid from an imported statement line. Used by both the
+ * automatic matcher and the ops manual match, so the ledger/timeline path is
+ * identical no matter who decided.
+ */
+export function confirmStatementPayment(
+  order: Order,
+  input: {
+    amount: number;
+    senderPhone?: string;
+    txnId?: string;
+    transferredAt: string;
+    source: "auto" | "manual";
+    by?: string;
+    note?: string;
+  },
+): ActionResult {
+  if (!["pending", "awaiting_verification", "expired"].includes(order.status)) {
+    return { ok: false, message: "Only open or expired orders can be matched to a statement" };
+  }
+  if (Math.round(input.amount) !== order.amount) {
+    return { ok: false, message: "The statement amount does not equal the order amount" };
+  }
+
+  const at = new Date().toISOString();
+  order.status = "successful";
+  order.fee = feeFor(order.provider, order.amount);
+  order.payment.verifiedAt = at;
+  order.payment.verifiedBy = input.source === "auto" ? "auto" : "ops";
+  order.payment.lastError = undefined;
+  if (!order.payment.senderPhone && input.senderPhone) order.payment.senderPhone = input.senderPhone;
+  if (!order.payment.txnId && input.txnId) order.payment.txnId = input.txnId;
+  if (!order.payment.recordedAt) order.payment.recordedAt = input.transferredAt;
+
+  touch(
+    order,
+    input.source === "auto" ? "Matched to bank statement" : "Matched to bank statement by operations",
+    input.note?.trim() ||
+      `Statement transfer${input.txnId ? ` …${input.txnId.slice(-5)}` : ""} received ${input.transferredAt.slice(0, 10)}`,
+  );
+  save();
+  recordOrderPaid(order, input.by ?? (input.source === "auto" ? "statement auto-match" : "ops"));
+  return { ok: true, message: "Payment matched to the statement", order };
+}
+
 export function refundOrder(ref: string, reason?: string): ActionResult {
   const order = findOrder(ref);
   if (!order) return { ok: false, message: "Order not found" };

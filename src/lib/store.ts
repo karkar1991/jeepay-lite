@@ -35,6 +35,8 @@ function migrate(store: Store): boolean {
     ["sessions", []],
     ["idempotency", []],
     ["ledger", []],
+    ["statements", []],
+    ["statementImports", []],
   ] as const) {
     if (!Array.isArray(store[field])) {
       (store as unknown as Record<string, unknown>)[field] = fallback;

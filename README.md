@@ -89,10 +89,33 @@ const expected = "v1=" + crypto
 - Rotating the signing secret is staged: the new secret is shown once and starts signing after the grace window (or
   immediately with **Activate now**).
 
+## Statement matching
+
+Ops export the wallet/bank statement as CSV and import it in **Statement matching**. The matcher confirms open
+payments and puts everything else in an exception queue.
+
+```bash
+curl -X POST "$APP_URL/api/reconcile/import" \
+  -H "content-type: application/json" \
+  -H "cookie: jp_session=…" \
+  -d '{ "csv": "date,provider,sender_phone,txn_id,amount\n2026-11-29 14:32,KBZPay,09771234567,512345678901,58500", "filename": "kbzpay-2026-11-29.csv" }'
+# → { "ok": true, "accepted": 1, "matched": 1, "unmatched": 0, … }
+```
+
+- Required columns: `date`, `txn_id`, `amount`. Optional: `provider`, `sender_phone`. Dates accept ISO,
+  `YYYY-MM-DD HH:mm` and `DD/MM/YYYY HH:mm`.
+- Lines are deduplicated by transaction id, so importing the same file twice is safe.
+- A line auto-confirms an order only when the transaction ID (or its last 5 digits), or the sender number, plus the
+  amount and wallet agree. Amount-only candidates are suggestions for a human.
+- Every match posts `order.paid` to the merchant callback and writes the double-entry ledger like a manual approval.
+- Ops close the rest from the exception queue: **match** a line to an open or expired order, or **ignore** it with a
+  note. Nothing is ever derived from an order status alone.
+
 ## Dashboard
 
 - **Home** — today's collections, verification queue, per-provider totals.
 - **Payment orders** — filters, detail page, ops approve/reject/refund.
+- **Statement matching** (ops only) — CSV import, auto-match, exception queue, manual resolution.
 - **Reconciliation** — daily calendar and monthly rollup in `Asia/Yangon`.
 - **Merchant list** — create merchants, activate/suspend (suspended merchants cannot create orders).
 - **API & callbacks** — key rotation, callback URL, secret rotation, delivery log with resend.
@@ -123,7 +146,7 @@ a real database.
 npm run typecheck
 npm run build
 npm run dev            # in another shell
-npm run smoke          # end-to-end: auth, roles, keys, idempotency, gating, signed webhook
+npm run smoke          # end-to-end: auth, roles, keys, idempotency, gating, signed webhook, statement matching
 ```
 
 `npm run smoke` resets nothing: it changes data, so delete `.data/` afterwards if you want the demo seed back.
@@ -142,4 +165,7 @@ docker run -p 3002:3002 -v jeepay-data:/app/.data -e APP_SECRET=… jeepay-lite
 - Single-process JSON store; no transactions across instances. Use Postgres for real volume.
 - Refunds are recorded in the ledger only — nothing is sent back through a wallet.
 - Daily cap per channel is displayed but not enforced (mode is manual verification).
+- Statements must be exported and imported as CSV; there is no wallet API sync.
+- The matcher compares amount, wallet, transaction ID and sender number within a 7-day window — it cannot read a
+  narrative description or split one transfer across several orders.
 - Merchant users cannot change their own password yet; ops create accounts with a one-time password.

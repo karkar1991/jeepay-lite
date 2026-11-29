@@ -1,7 +1,17 @@
 import { hashApiKey, newPasswordHash, seal, secretHint } from "./crypto";
-import { dayKey } from "./format";
+import { dayKey, normalizePhone } from "./format";
 import { apiKeyPrefix, newApiKey, newWebhookSecret } from "./keys";
-import type { Channel, Merchant, Order, OrderStatus, Provider, Store, User } from "./types";
+import type {
+  Channel,
+  Merchant,
+  Order,
+  OrderStatus,
+  Provider,
+  StatementImport,
+  StatementRow,
+  Store,
+  User,
+} from "./types";
 
 /** Deterministic PRNG so the demo dataset is stable between restarts. */
 function mulberry32(seed: number) {
@@ -371,6 +381,53 @@ export function seedStore(now = new Date()): Store {
 
   orders.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 
+  // A small imported statement so the statement-matching page has data: one
+  // line already matched to a settled order and one genuine exception.
+  const seedImportId = "sim_seed0001";
+  const importedAt = new Date(now.getTime() - 3 * 3600000).toISOString();
+  const donor = orders.find((o) => o.status === "successful" && o.payment.txnId && o.payment.senderPhone);
+  const statements: StatementRow[] = [];
+  if (donor) {
+    statements.push({
+      id: "stm_seed0001",
+      importId: seedImportId,
+      provider: donor.provider,
+      amount: donor.amount,
+      senderPhone: normalizePhone(donor.payment.senderPhone ?? ""),
+      txnId: donor.payment.txnId ?? "",
+      transferredAt: donor.payment.recordedAt ?? donor.createdAt,
+      importedAt,
+      status: "matched",
+      matchedOrderRef: donor.ref,
+      matchKind: "auto",
+      matchedAt: donor.payment.verifiedAt ?? donor.updatedAt,
+    });
+  }
+  statements.push({
+    id: "stm_seed0002",
+    importId: seedImportId,
+    provider: "Wave",
+    amount: 387500,
+    senderPhone: "09771234567",
+    txnId: "529384756102",
+    transferredAt: new Date(now.getTime() - 95 * 60000).toISOString(),
+    importedAt,
+    status: "unmatched",
+  });
+
+  const statementImports: StatementImport[] = [
+    {
+      id: seedImportId,
+      filename: "wave-statement-demo.csv",
+      rows: statements.length,
+      matched: donor ? 1 : 0,
+      unmatched: donor ? 1 : 2,
+      duplicates: 0,
+      importedAt,
+      by: "May Thu",
+    },
+  ];
+
   return {
     orders,
     channels: CHANNELS,
@@ -380,6 +437,8 @@ export function seedStore(now = new Date()): Store {
     sessions: [],
     idempotency: [],
     ledger: [],
+    statements,
+    statementImports,
     revision: 1,
   };
 }

@@ -5,8 +5,9 @@
  *   npm run smoke          # in another (BASE_URL to override the target)
  *
  * It exercises auth, role scoping, hashed API keys, idempotency, channel and
- * amount gating, single-transfer recording, and a signed webhook delivery
- * against a local receiver. Data changes; reset .data afterwards if you care.
+ * amount gating, single-transfer recording, a signed webhook delivery against a
+ * local receiver, and statement import / auto-match / manual resolution. Data
+ * changes; reset .data afterwards if you care.
  */
 import http from "node:http";
 import crypto from "node:crypto";
@@ -207,6 +208,81 @@ try {
   // --- duplicate event protection ---
   const secondVerify = await post(`/api/checkout/${ref}`, { action: "autoverify" }, { auth: false });
   check("re-verifying does not resend the event", secondVerify.status === 400);
+
+  // --- statement import, auto-match, declaration of exceptions ---
+  const statementOrder = await post("/api/orders", { provider: "KBZPay", amount: 61753 }, withKey());
+  const statementRef = statementOrder.data?.ref;
+  // The real path: the payer records the transfer, then the statement confirms it.
+  const recorded = await post(`/api/checkout/${statementRef}`, { action: "record" }, { auth: false });
+  const transfer = recorded.data?.receipt;
+  const run = String(Date.now()).slice(-8);
+  const transferredAt = new Date(Date.now() - 2 * 60000).toISOString();
+  const statementCsv = [
+    "date,provider,sender_phone,txn_id,amount",
+    `${transferredAt},KBZPay,${transfer?.senderPhone ?? "09770001122"},${transfer?.txnId ?? `51${run}00`},61753`,
+    `${transferredAt},Wave,09770001123,51${run}11,43217`,
+    `${transferredAt},AYA,09770001124,51${run}22,11111`,
+  ].join("\n");
+  const imported = await post(
+    "/api/reconcile/import",
+    { csv: statementCsv, filename: "smoke-statement.csv" },
+    { cookie: opsCookie },
+  );
+  check(
+    "statement import auto-matches a transfer",
+    imported.status === 200 && imported.data?.matched === 1 && imported.data?.unmatched === 2,
+    `HTTP ${imported.status} · ${imported.data?.message ?? ""}`,
+  );
+  check(
+    "auto-match confirms the order and queues its callback",
+    imported.data?.matchedOrders?.[0]?.ref === statementRef && imported.data?.callbacks?.length === 1,
+  );
+
+  const duplicateImport = await post(
+    "/api/reconcile/import",
+    { csv: statementCsv, filename: "smoke-statement.csv" },
+    { cookie: opsCookie },
+  );
+  check(
+    "re-importing the same statement skips duplicates",
+    duplicateImport.data?.duplicates === 3 && duplicateImport.data?.accepted === 0,
+  );
+
+  const merchantOrders = await request("/api/orders?limit=50", { auth: false, headers: { "x-api-key": apiKey } });
+  const settled = merchantOrders.data?.orders?.find((row) => row.ref === statementRef);
+  check("auto-matched order is successful", settled?.status === "successful", settled?.status ?? "not listed");
+
+  const ledger = await request("/api/ledger", { cookie: opsCookie });
+  check("ledger reconciles after statement matches", ledger.data?.reconcile?.ok === true);
+
+  const waveOrder = await post("/api/orders", { provider: "Wave", amount: 43217 }, withKey());
+  const queue = await request("/api/reconcile", { cookie: opsCookie });
+  const waveRow = queue.data?.exceptions?.rows?.find((row) => row.amount === 43217);
+  const matchedByHand = await post(
+    `/api/reconcile/rows/${waveRow?.id ?? "missing"}`,
+    { action: "match", orderRef: waveOrder.data?.ref, note: "Smoke: matched against the Wave statement" },
+    { cookie: opsCookie },
+  );
+  check(
+    "ops can match an unmatched line by hand",
+    matchedByHand.status === 200 && matchedByHand.data?.order?.status === "successful",
+    matchedByHand.data?.message ?? "",
+  );
+
+  const strayRow = queue.data?.exceptions?.rows?.find((row) => row.amount === 11111);
+  const ignored = await post(
+    `/api/reconcile/rows/${strayRow?.id ?? "missing"}`,
+    { action: "ignore", note: "Smoke: not a platform payment" },
+    { cookie: opsCookie },
+  );
+  check("ops can close a stray statement line", ignored.status === 200 && ignored.data?.ok === true);
+
+  const finalLedger = await request("/api/ledger", { cookie: opsCookie });
+  check(
+    "manual matches keep the ledger consistent",
+    finalLedger.data?.reconcile?.ok === true,
+    `${finalLedger.data?.reconcile?.issues?.length ?? 0} issue(s)`,
+  );
 
   const logout = await post("/api/auth", { action: "logout" }, { cookie: opsCookie });
   const afterLogout = await request("/dashboard", { cookie: opsCookie });

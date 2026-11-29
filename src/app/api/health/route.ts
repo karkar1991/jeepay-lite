@@ -20,6 +20,8 @@ export async function GET() {
         openQueue: store.orders.filter((o) => o.status === "awaiting_verification").length,
         queuedDeliveries: store.deliveries.filter((d) => d.status === "queued").length,
         ledgerEntries: store.ledger.length,
+        statementRows: store.statements.length,
+        unmatchedStatements: store.statements.filter((row) => row.status === "unmatched").length,
       },
       jobs: jobs ? { startedAt: jobs.startedAt, runs: jobs.runs, lastRunAt: jobs.lastRunAt ?? null } : null,
     },

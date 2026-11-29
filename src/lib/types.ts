@@ -140,6 +140,43 @@ export type LedgerEntry = {
   by?: string;
 };
 
+export type StatementRowStatus = "unmatched" | "matched" | "ignored";
+
+/**
+ * One transfer line imported from a wallet/bank statement. Imported rows are the
+ * independent record of money received; an order is only marked paid when a row
+ * is matched to it (automatically or by operations).
+ */
+export type StatementRow = {
+  id: string;
+  importId: string;
+  /** Null when the source file did not name the wallet; filled in on a match. */
+  provider: Provider | null;
+  amount: number;
+  senderPhone: string;
+  txnId: string;
+  transferredAt: string;
+  importedAt: string;
+  status: StatementRowStatus;
+  matchedOrderRef?: string;
+  matchKind?: "auto" | "manual";
+  matchedAt?: string;
+  /** Why a row was closed without a payment (ops note). */
+  resolution?: string;
+  resolvedBy?: string;
+};
+
+export type StatementImport = {
+  id: string;
+  filename: string;
+  rows: number;
+  matched: number;
+  unmatched: number;
+  duplicates: number;
+  importedAt: string;
+  by: string;
+};
+
 export type WebhookEvent = "order.paid" | "order.failed" | "order.refunded" | "webhook.test";
 
 export type WebhookDelivery = {
@@ -172,6 +209,8 @@ export type Store = {
   sessions: Session[];
   idempotency: IdempotencyRecord[];
   ledger: LedgerEntry[];
+  statements: StatementRow[];
+  statementImports: StatementImport[];
   revision: number;
 };
 
