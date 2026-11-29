@@ -123,15 +123,36 @@ curl -X POST "$APP_URL/api/reconcile/import" \
 - Ops close the rest from the exception queue: **match** a line to an open or expired order, or **ignore** it with a
   note. Nothing is ever derived from an order status alone.
 
+## Refunds and limits
+
+Refunds are issued by operations from the order page and can be **partial**:
+
+- Enter any amount up to the remaining balance, pick a reason code (customer cancelled, duplicate charge, wrong amount,
+  not delivered, suspected fraud, other) and add a note. The full remaining amount closes the order as `refunded`.
+- Each refund is its own record with its proportional share of the platform fee. The last refund absorbs the rounding
+  remainder, so fee reversals always add up to exactly the fee that was earned.
+- Each refund writes its own double-entry ledger row (`order_refunded` + `refundId`), so `reconcile()` can prove the
+  ledger refunds equal the order's refunded total, and the merchant callback payload carries `refundedAmount`.
+- Every refund is also written to the **audit log** with the account that issued it.
+
+Each channel carries a **daily cap** that is enforced, not just displayed:
+
+- Creating a checkout sums everything opened today for that method (open or paid) and refuses with `409` anything that
+  would cross the cap, naming the remaining headroom.
+- Failed, expired and refunded checkouts free their slot, so a cancelled attempt never blocks a real sale.
+- Ops can change the cap in **Payment setup**; `GET /api/channels` returns today's usage and the remaining amount.
+
 ## Dashboard
 
 - **Home** — today's collections, verification queue, per-provider totals.
-- **Payment orders** — filters, detail page, ops approve/reject/refund.
+- **Payment orders** — filters, detail page, ops approve/reject and full or partial refunds with a reason code.
 - **Statement matching** (ops only) — CSV import, auto-match, exception queue, manual resolution.
 - **Reconciliation** — daily calendar and monthly rollup in `Asia/Yangon`.
 - **Merchant list** — create merchants, activate/suspend (suspended merchants cannot create orders).
 - **API & callbacks** — key rotation, callback URL, secret rotation, delivery log with resend.
-- **Payment setup** (ops only) — receiver accounts, enable/disable, fee %, min/max.
+- **Payment setup** (ops only) — receiver accounts, enable/disable, fee %, min/max, daily cap with today's usage.
+- **Audit log** (ops only) — append-only history of approvals, refunds, cap/fee changes, key and secret rotation,
+  callback changes, statement resolutions and sign-ins, filterable by action and actor.
 
 ## Security model
 
@@ -147,6 +168,8 @@ curl -X POST "$APP_URL/api/reconcile/import" \
 | Duplicate transfers | one wallet transaction ID may be recorded against only one order, per provider |
 | PII | payer phone masked in payload and UI; cleared from final orders after the retention window |
 | Abuse | per-IP/per-key fixed-window limits on login, checkout, creates, ops actions |
+| Audit trail | append-only rows for approvals, refunds, cap/fee changes, key and secret rotation, callback changes, statement resolutions and sign-ins |
+| Daily cap | per-channel cap enforced when a checkout is created; failed, expired and refunded checkouts free their slot |
 
 ## Jobs
 
@@ -160,7 +183,8 @@ a real database.
 npm run typecheck
 npm run build
 npm run dev            # in another shell
-npm run smoke          # end-to-end: auth, roles, keys, idempotency, gating, signed webhook, statement matching
+npm run smoke          # end-to-end: auth, roles, keys, idempotency, gating, webhook, matching, refunds, caps, audit
+npm run preflight      # production readiness; set BASE_URL=https://… on a VPS
 ```
 
 `npm run smoke` resets nothing: it changes data, so delete `.data/` afterwards if you want the demo seed back.
@@ -174,11 +198,15 @@ docker run -p 3002:3002 -v jeepay-data:/app/.data -e APP_SECRET=… jeepay-lite
 
 `/api/health` returns counts and job status for load balancers. Mount `.data` — it holds the store and the sealing key.
 
+For a VPS (systemd, nginx/TLS, switching off demo accounts, backups, preflight), follow [DEPLOY.md](DEPLOY.md).
+
 ## Known limits
 
 - Single-process JSON store; no transactions across instances. Use Postgres for real volume.
-- Refunds are recorded in the ledger only — nothing is sent back through a wallet.
-- Daily cap per channel is displayed but not enforced (mode is manual verification).
+- Refunds are ledger-only: no wallet API is called, so operations still send the money back by hand.
+- The daily cap counts checkouts opened today; it is not a limit enforced by the wallet itself.
+- The audit log keeps the newest 5,000 events and is not shipped to external storage.
+- Refunds are issued by operations one movement at a time; there is no merchant-facing refund request flow.
 - Statements must be exported and imported as CSV; there is no wallet API sync.
 - The matcher compares amount, wallet, transaction ID and sender number within a 7-day window — it cannot read a
   narrative description or split one transfer across several orders.

@@ -8,6 +8,8 @@
     "start": "next start -p 3002",
     "typecheck": "tsc --noEmit",
     "smoke": "node scripts/smoke.mjs",
+    "preflight": "node scripts/preflight.mjs",
+    "admin": "node scripts/admin.mjs",
     "ci": "npm run typecheck && npm run build"
   },
   "dependencies": {
