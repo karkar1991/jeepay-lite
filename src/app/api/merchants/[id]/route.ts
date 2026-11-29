@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { badRequest, forbidden, guard, tooMany } from "@/lib/api";
+import { recordAudit } from "@/lib/audit";
 import { canSeeMerchant } from "@/lib/auth";
 import { SECRET_GRACE_HOURS } from "@/lib/env";
 import { activateWebhookSecret, rotateApiKey, setMerchantStatus, stageWebhookSecret } from "@/lib/merchants";
@@ -85,10 +86,22 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     body = {};
   }
 
+  const log = (action: Parameters<typeof recordAudit>[0]["action"], summary: string, detail?: string) =>
+    recordAudit({
+      actor: user.email,
+      role: user.role,
+      action,
+      targetType: "merchant",
+      targetId: merchant.id,
+      summary,
+      detail,
+    });
+
   switch (body.action) {
     case "rotateKey": {
       const apiKey = rotateApiKey(merchant.id);
       if (!apiKey) return badRequest("Could not rotate the key");
+      log("merchant.rotate_key", `Rotated the API key for ${merchant.name}`);
       return NextResponse.json({
         ok: true,
         message: "New API key created — copy it now, it is not shown again. The previous key stops working.",
@@ -101,6 +114,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         const staged = stageWebhookSecret(merchant.id, 0);
         if (!staged) return badRequest("Could not rotate the secret");
         const activated = activateWebhookSecret(merchant.id);
+        log("merchant.rotate_secret", `Replaced the webhook secret for ${merchant.name} (immediate)`);
         return NextResponse.json({
           ok: true,
           message: "Signing secret replaced — copy it now and update the endpoint immediately",
@@ -110,6 +124,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       }
       const staged = stageWebhookSecret(merchant.id, SECRET_GRACE_HOURS);
       if (!staged) return badRequest("Could not rotate the secret");
+      log("merchant.rotate_secret", `Staged a new webhook secret for ${merchant.name}`, `${SECRET_GRACE_HOURS}h grace window`);
       return NextResponse.json({
         ok: true,
         message:
@@ -123,6 +138,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     case "activateSecret": {
       const activated = activateWebhookSecret(merchant.id);
       if (!activated) return badRequest("There is no pending secret to activate");
+      log("merchant.rotate_secret", `Activated the pending webhook secret for ${merchant.name}`);
       return NextResponse.json({
         ok: true,
         message: "The new signing secret is active now",
@@ -138,6 +154,13 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       merchant.webhookUrl = url || undefined;
       merchant.webhookEnabled = Boolean(url) && body.enabled !== false;
       save();
+      log(
+        "merchant.webhook_save",
+        url
+          ? `Callback ${merchant.webhookEnabled ? "saved and enabled" : "saved but paused"}`
+          : "Callback URL cleared",
+        url || "no events will be sent",
+      );
       const message = !url
         ? "Callback URL cleared — no events will be sent"
         : merchant.webhookEnabled
@@ -151,6 +174,11 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         return badRequest("Add and enable a callback URL before sending a test event");
       }
       const delivery = await sendTestEvent(merchant);
+      log(
+        "merchant.webhook_test",
+        `Sent a test callback (${delivery.status === "delivered" ? "delivered" : "failed"})`,
+        delivery.error,
+      );
       return NextResponse.json({
         ok: delivery.status === "delivered",
         message:
@@ -179,6 +207,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       if (user.role !== "ops") return forbidden("Only operations can change merchant status");
       const status = String(body.status ?? "");
       if (!setMerchantStatus(merchant.id, status)) return badRequest("status must be active, review or suspended");
+      log("merchant.status", `Set ${merchant.name} to ${status}`);
       return NextResponse.json({ ok: true, message: `${merchant.name} is now ${status}` });
     }
 

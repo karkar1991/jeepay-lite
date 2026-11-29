@@ -1,3 +1,4 @@
+import { recordAudit } from "./audit";
 import { isDemo } from "./env";
 import { dayKey, isValidMmPhone, mmk, normalizePhone } from "./format";
 import { newRefundId } from "./keys";
@@ -335,6 +336,7 @@ export function reviewOrder(
   ref: string,
   decision: "approve" | "reject",
   note?: string,
+  actor?: string,
 ): ActionResult {
   const order = findOrder(ref);
   if (!order) return { ok: false, message: "Order not found" };
@@ -351,6 +353,15 @@ export function reviewOrder(
     touch(order, "Approved by operations", note?.trim() || "Matched against the wallet statement by hand");
     save();
     recordOrderPaid(order, "ops");
+    recordAudit({
+      actor: actor ?? "ops console",
+      role: "ops",
+      action: "order.approve",
+      targetType: "order",
+      targetId: order.ref,
+      summary: `Approved ${mmk(order.amount)} ${order.provider} payment for ${order.merchantId}`,
+      detail: note?.trim(),
+    });
     return { ok: true, message: "Payment approved", order };
   }
 
@@ -358,6 +369,15 @@ export function reviewOrder(
   order.payment.lastError = note?.trim() || "Rejected by operations — no matching transfer found";
   touch(order, "Rejected by operations", order.payment.lastError);
   save();
+  recordAudit({
+    actor: actor ?? "ops console",
+    role: "ops",
+    action: "order.reject",
+    targetType: "order",
+    targetId: order.ref,
+    summary: `Rejected ${mmk(order.amount)} ${order.provider} payment for ${order.merchantId}`,
+    detail: order.payment.lastError,
+  });
   return { ok: true, message: "Payment rejected", order };
 }
 
@@ -482,6 +502,15 @@ export function refundOrder(
   );
   save();
   recordRefund(order, refund, refund.by);
+  recordAudit({
+    actor: refund.by,
+    role: "ops",
+    action: "order.refund",
+    targetType: "order",
+    targetId: order.ref,
+    summary: `${full ? "Full" : "Partial"} refund of ${mmk(amount)} on a ${mmk(order.amount)} payment`,
+    detail: `${REFUND_REASON_LABEL[reasonCode]}${refund.note !== REFUND_REASON_LABEL[reasonCode] ? ` · ${refund.note}` : ""}`,
+  });
   return {
     ok: true,
     message: full
@@ -491,15 +520,23 @@ export function refundOrder(
   };
 }
 
-export function setChannelEnabled(id: string, enabled: boolean): ActionResult {
+export function setChannelEnabled(id: string, enabled: boolean, actor?: string): ActionResult {
   const channel = getStore().channels.find((c) => c.id === id);
   if (!channel) return { ok: false, message: "Channel not found" };
   channel.enabled = enabled;
   save();
+  recordAudit({
+    actor: actor ?? "ops console",
+    role: "ops",
+    action: enabled ? "channel.enable" : "channel.disable",
+    targetType: "channel",
+    targetId: channel.id,
+    summary: `${enabled ? "Enabled" : "Disabled"} ${channel.provider} collections`,
+  });
   return { ok: true, message: `${channel.provider} ${enabled ? "enabled" : "disabled"}` };
 }
 
-export function updateChannelCap(id: string, dailyCap: number): ActionResult {
+export function updateChannelCap(id: string, dailyCap: number, actor?: string): ActionResult {
   const channel = getStore().channels.find((c) => c.id === id);
   if (!channel) return { ok: false, message: "Channel not found" };
   const cap = Math.round(Number(dailyCap));
@@ -507,8 +544,18 @@ export function updateChannelCap(id: string, dailyCap: number): ActionResult {
     return { ok: false, message: "Daily cap must be between 0 and 1,000,000,000 MMK" };
   }
   const used = channelDailyUsage(channel.provider);
+  const previous = channel.dailyCap;
   channel.dailyCap = cap;
   save();
+  recordAudit({
+    actor: actor ?? "ops console",
+    role: "ops",
+    action: "channel.cap",
+    targetType: "channel",
+    targetId: channel.id,
+    summary: `${channel.provider} daily cap ${mmk(previous)} → ${mmk(cap)}`,
+    detail: `${mmk(used)} already used today`,
+  });
   return {
     ok: true,
     message:
@@ -518,14 +565,23 @@ export function updateChannelCap(id: string, dailyCap: number): ActionResult {
   };
 }
 
-export function updateChannelFee(id: string, feePercent: number): ActionResult {
+export function updateChannelFee(id: string, feePercent: number, actor?: string): ActionResult {
   const channel = getStore().channels.find((c) => c.id === id);
   if (!channel) return { ok: false, message: "Channel not found" };
   if (!Number.isFinite(feePercent) || feePercent < 0 || feePercent > 20) {
     return { ok: false, message: "Fee must be between 0 and 20 percent" };
   }
+  const previous = channel.feePercent;
   channel.feePercent = Math.round(feePercent * 100) / 100;
   save();
+  recordAudit({
+    actor: actor ?? "ops console",
+    role: "ops",
+    action: "channel.fee",
+    targetType: "channel",
+    targetId: channel.id,
+    summary: `${channel.provider} fee ${previous}% → ${channel.feePercent}%`,
+  });
   return { ok: true, message: `${channel.provider} fee set to ${channel.feePercent}%` };
 }
 

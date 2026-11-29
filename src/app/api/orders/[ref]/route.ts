@@ -24,7 +24,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ ref: strin
   const action = body.action;
   const result: ActionResult =
     action === "approve" || action === "reject"
-      ? reviewOrder(ref, action, body.note)
+      ? reviewOrder(ref, action, body.note, guarded.user.email)
       : action === "refund"
         ? refundOrder(ref, {
             amount: body.amount,

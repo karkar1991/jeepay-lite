@@ -1,6 +1,15 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { SESSION_COOKIE, SESSION_TTL_MS, checkPassword, createSession, destroySession, isSameOrigin } from "@/lib/auth";
+import { recordAudit } from "@/lib/audit";
+import {
+  SESSION_COOKIE,
+  SESSION_TTL_MS,
+  checkPassword,
+  createSession,
+  destroySession,
+  getSessionUser,
+  isSameOrigin,
+} from "@/lib/auth";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
 import { getStore, save } from "@/lib/store";
 
@@ -21,8 +30,19 @@ export async function POST(request: Request) {
   const jar = await cookies();
 
   if (body.action === "logout") {
+    const current = await getSessionUser();
     const id = jar.get(SESSION_COOKIE)?.value;
     if (id) destroySession(id);
+    if (current) {
+      recordAudit({
+        actor: current.email,
+        role: current.role,
+        action: "auth.logout",
+        targetType: "session",
+        targetId: current.id,
+        summary: "Signed out",
+      });
+    }
     jar.delete(SESSION_COOKIE);
     return NextResponse.json({ ok: true, redirect: "/login" });
   }
@@ -43,6 +63,15 @@ export async function POST(request: Request) {
 
   const user = getStore().users.find((u) => u.email.toLowerCase() === email && u.active);
   if (!user || !checkPassword(user, password)) {
+    recordAudit({
+      actor: email || "unknown",
+      role: "system",
+      action: "auth.login_failed",
+      targetType: "session",
+      targetId: email || "unknown",
+      summary: "Failed sign-in",
+      ip,
+    });
     return NextResponse.json({ ok: false, message: "Email or password is incorrect" }, { status: 401 });
   }
 
@@ -50,6 +79,15 @@ export async function POST(request: Request) {
   save();
 
   const session = createSession(user.id);
+  recordAudit({
+    actor: user.email,
+    role: user.role,
+    action: "auth.login",
+    targetType: "session",
+    targetId: user.id,
+    summary: `Signed in as ${user.role}`,
+    ip,
+  });
   jar.set(SESSION_COOKIE, session.id, {
     httpOnly: true,
     sameSite: "lax",

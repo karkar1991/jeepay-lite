@@ -365,6 +365,30 @@ try {
     `${refundedLedger.data?.reconcile?.issues?.length ?? 0} issue(s)`,
   );
 
+  // --- audit log ---
+  const audit = await request("/api/audit?limit=200", { cookie: opsCookie });
+  const refundEvent = audit.data?.events?.find((e) => e.action === "order.refund" && e.targetId === ref);
+  const capEvent = audit.data?.events?.find((e) => e.action === "channel.cap");
+  const keyEvent = audit.data?.events?.find((e) => e.action === "merchant.rotate_key");
+  check(
+    "audit log records money and config actions",
+    audit.status === 200 && Boolean(refundEvent) && Boolean(capEvent) && Boolean(keyEvent),
+    `${audit.data?.count ?? 0} event(s)`,
+  );
+  check(
+    "audit rows name the signed-in account",
+    refundEvent?.actor === "ops@jeepay.local" && refundEvent?.role === "ops",
+    refundEvent?.actor ?? "no actor",
+  );
+
+  const auditPage = await request("/dashboard/audit", { cookie: opsCookie });
+  check("audit page renders for ops", auditPage.status === 200, `HTTP ${auditPage.status}`);
+
+  const auditForMerchant = await request("/api/audit", { cookie: merchantCookie });
+  check("merchants cannot read the audit log", auditForMerchant.status === 403);
+  const auditAnon = await request("/api/audit", { auth: false });
+  check("anonymous visitors cannot read the audit log", auditAnon.status === 401);
+
   const logout = await post("/api/auth", { action: "logout" }, { cookie: opsCookie });
   const afterLogout = await request("/dashboard", { cookie: opsCookie });
   check(

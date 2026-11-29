@@ -38,7 +38,12 @@ export function SideNav({
     { href: "/dashboard/reconciliation", label: "Statement matching" },
     { href: "/dashboard/reports", label: "Reconciliation" },
   ];
-  const system: Item[] = ops ? [{ href: "/dashboard/channels", label: "Payment setup" }] : [];
+  const system: Item[] = ops
+    ? [
+        { href: "/dashboard/channels", label: "Payment setup" },
+        { href: "/dashboard/audit", label: "Audit log" },
+      ]
+    : [];
 
   const isActive = (item: Item) => {
     const [path, query] = item.href.split("?");

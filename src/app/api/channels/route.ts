@@ -45,11 +45,11 @@ export async function POST(request: Request) {
 
   const result =
     typeof body.dailyCap === "number"
-      ? updateChannelCap(body.id, body.dailyCap)
+      ? updateChannelCap(body.id, body.dailyCap, guarded.user.email)
       : typeof body.feePercent === "number"
-        ? updateChannelFee(body.id, body.feePercent)
+        ? updateChannelFee(body.id, body.feePercent, guarded.user.email)
         : typeof body.enabled === "boolean"
-          ? setChannelEnabled(body.id, body.enabled)
+          ? setChannelEnabled(body.id, body.enabled, guarded.user.email)
           : { ok: false, message: "Nothing to update" };
 
   return NextResponse.json(result, { status: result.ok ? 200 : 400 });

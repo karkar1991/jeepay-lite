@@ -445,6 +445,7 @@ export function seedStore(now = new Date()): Store {
     ledger: [],
     statements,
     statementImports,
+    audit: [],
     revision: 1,
   };
 }

@@ -227,6 +227,64 @@ export type StatementImport = {
   by: string;
 };
 
+export type AuditAction =
+  | "auth.login"
+  | "auth.login_failed"
+  | "auth.logout"
+  | "order.approve"
+  | "order.reject"
+  | "order.refund"
+  | "channel.enable"
+  | "channel.disable"
+  | "channel.fee"
+  | "channel.cap"
+  | "merchant.rotate_key"
+  | "merchant.rotate_secret"
+  | "merchant.webhook_save"
+  | "merchant.status"
+  | "merchant.webhook_test"
+  | "statement.match"
+  | "statement.ignore";
+
+export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
+  "auth.login": "Signed in",
+  "auth.login_failed": "Failed sign-in",
+  "auth.logout": "Signed out",
+  "order.approve": "Approved a payment",
+  "order.reject": "Rejected a payment",
+  "order.refund": "Refunded a payment",
+  "channel.enable": "Enabled a channel",
+  "channel.disable": "Disabled a channel",
+  "channel.fee": "Changed a channel fee",
+  "channel.cap": "Changed a daily cap",
+  "merchant.rotate_key": "Rotated an API key",
+  "merchant.rotate_secret": "Rotated a webhook secret",
+  "merchant.webhook_save": "Changed a callback URL",
+  "merchant.status": "Changed a merchant status",
+  "merchant.webhook_test": "Sent a test callback",
+  "statement.match": "Matched a statement line",
+  "statement.ignore": "Closed a statement line",
+};
+
+/**
+ * Append-only record of who changed what. Money-moving and configuration
+ * actions write one row per change so the console has an independent history
+ * that does not depend on an order still existing.
+ */
+export type AuditEvent = {
+  id: string;
+  at: string;
+  /** User email, or "system" for background jobs. */
+  actor: string;
+  role: "ops" | "merchant" | "system";
+  action: AuditAction;
+  targetType: "order" | "channel" | "merchant" | "statement" | "session";
+  targetId: string;
+  summary: string;
+  detail?: string;
+  ip?: string;
+};
+
 export type WebhookEvent = "order.paid" | "order.failed" | "order.refunded" | "webhook.test";
 
 export type WebhookDelivery = {
@@ -261,6 +319,7 @@ export type Store = {
   ledger: LedgerEntry[];
   statements: StatementRow[];
   statementImports: StatementImport[];
+  audit: AuditEvent[];
   revision: number;
 };
 
