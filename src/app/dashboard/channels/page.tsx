@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { channelDailyUsage } from "@/lib/actions";
 import { getSessionUser } from "@/lib/auth";
 import { getStore } from "@/lib/store";
 import { mmk } from "@/lib/format";
@@ -45,6 +46,11 @@ export default async function ChannelsPage() {
               >
                 {channel.enabled ? "Enabled" : "Disabled"}
               </span>
+              {channelDailyUsage(channel.provider) >= channel.dailyCap ? (
+                <span className="badge failed" style={{ marginLeft: 8 }}>
+                  Cap reached
+                </span>
+              ) : null}
             </div>
             <div className="card-body" style={{ display: "grid", gap: 14 }}>
               <dl className="kv" style={{ gridTemplateColumns: "120px 1fr" }}>
@@ -61,13 +67,20 @@ export default async function ChannelsPage() {
                   {mmk(channel.minAmount)} – {mmk(channel.maxAmount)}
                 </dd>
                 <dt>Daily cap</dt>
-                <dd>{mmk(channel.dailyCap)}</dd>
+                <dd>
+                  {mmk(channel.dailyCap)}
+                  <div className="muted small">
+                    {mmk(channelDailyUsage(channel.provider))} used today ·{" "}
+                    {mmk(Math.max(0, channel.dailyCap - channelDailyUsage(channel.provider)))} left
+                  </div>
+                </dd>
               </dl>
               <ChannelControls
                 id={channel.id}
                 provider={channel.provider}
                 enabled={channel.enabled}
                 feePercent={channel.feePercent}
+                dailyCap={channel.dailyCap}
               />
             </div>
           </div>
@@ -90,6 +103,11 @@ export default async function ChannelsPage() {
             <dd>New checkouts expire after 30 minutes if the payer records nothing</dd>
             <dt>Fees</dt>
             <dd>Platform fee = order amount × method fee %, stored on the order for reconciliation</dd>
+            <dt>Daily cap</dt>
+            <dd>
+              Checked when a checkout is created against every order opened today for that method (open or paid). Failed,
+              expired and refunded checkouts free their slot. A checkout that would cross the cap is refused with HTTP 409.
+            </dd>
           </dl>
         </div>
       </div>

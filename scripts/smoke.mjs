@@ -149,6 +149,23 @@ try {
   await post("/api/channels", { id: "ch_kbzpay", enabled: true }, { cookie: opsCookie });
   check("disabled channel blocks order creation", disabled.status === 200 && blocked.status === 409);
 
+  // --- daily cap per channel ---
+  const caps = await request("/api/channels", { cookie: opsCookie });
+  const kbz = caps.data?.channels?.find((c) => c.id === "ch_kbzpay");
+  check(
+    "channel usage is reported",
+    caps.status === 200 && typeof kbz?.usedToday === "number" && typeof kbz?.remainingToday === "number",
+    kbz ? `${kbz.usedToday} used today` : "no channel data",
+  );
+
+  const tightCap = (kbz?.usedToday ?? 0) + 60000;
+  await post("/api/channels", { id: "ch_kbzpay", dailyCap: tightCap }, { cookie: opsCookie });
+  const withinCap = await post("/api/orders", { provider: "KBZPay", amount: 58500 }, withKey());
+  const aboveCap = await post("/api/orders", { provider: "KBZPay", amount: 58500 }, withKey());
+  check("checkout within the daily cap is created", withinCap.status === 200, withinCap.data?.message ?? "");
+  check("checkout above the daily cap is refused", aboveCap.status === 409, aboveCap.data?.message ?? "");
+  await post("/api/channels", { id: "ch_kbzpay", dailyCap: 5000000 }, { cookie: opsCookie });
+
   // --- cross-site and role guards ---
   const crossSite = await post("/api/channels", { id: "ch_kbzpay", enabled: false }, {
     cookie: opsCookie,

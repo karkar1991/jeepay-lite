@@ -36,6 +36,25 @@ function newRef(): string {
   return `CUR-${chunk(7)}-${chunk(4)}`;
 }
 
+/**
+ * Money counting against a channel's daily cap: every checkout opened today that
+ * is still open or was paid. Failed, expired and refunded checkouts free their
+ * slot again, so a merchant is never blocked by a cancelled attempt.
+ */
+export function channelDailyUsage(provider: Provider | string, at: Date = new Date()): number {
+  const today = dayKey(at);
+  return getStore()
+    .orders.filter(
+      (order) =>
+        order.provider === provider &&
+        dayKey(order.createdAt) === today &&
+        order.status !== "failed" &&
+        order.status !== "expired" &&
+        order.status !== "refunded",
+    )
+    .reduce((sum, order) => sum + order.amount, 0);
+}
+
 function feeFor(provider: Provider, amount: number): number {
   const channel = getChannelForProvider(provider);
   const percent = channel?.feePercent ?? 1.8;
@@ -80,6 +99,24 @@ export function createOrder(input: {
       ok: false,
       code: 400,
       message: `Amount must be between ${mmk(channel.minAmount)} and ${mmk(channel.maxAmount)} for ${provider}`,
+    };
+  }
+
+  // Daily collection cap per channel: it is a hard stop on new checkout volume,
+  // checked against everything opened today (open or paid) before the order is
+  // written, so a burst cannot overshoot the cap by racing several checkouts.
+  const usedToday = channelDailyUsage(provider);
+  const remainingToday = channel.dailyCap - usedToday;
+  if (amount > remainingToday) {
+    return {
+      ok: false,
+      code: 409,
+      message:
+        remainingToday <= 0
+          ? `${provider} has reached its daily cap of ${mmk(channel.dailyCap)} — no new checkouts until tomorrow`
+          : `${provider} daily cap: ${mmk(usedToday)} of ${mmk(channel.dailyCap)} already used today, ${mmk(
+              remainingToday,
+            )} left — this ${mmk(amount)} checkout would exceed it`,
     };
   }
 
@@ -460,6 +497,25 @@ export function setChannelEnabled(id: string, enabled: boolean): ActionResult {
   channel.enabled = enabled;
   save();
   return { ok: true, message: `${channel.provider} ${enabled ? "enabled" : "disabled"}` };
+}
+
+export function updateChannelCap(id: string, dailyCap: number): ActionResult {
+  const channel = getStore().channels.find((c) => c.id === id);
+  if (!channel) return { ok: false, message: "Channel not found" };
+  const cap = Math.round(Number(dailyCap));
+  if (!Number.isFinite(cap) || cap < 0 || cap > 1_000_000_000) {
+    return { ok: false, message: "Daily cap must be between 0 and 1,000,000,000 MMK" };
+  }
+  const used = channelDailyUsage(channel.provider);
+  channel.dailyCap = cap;
+  save();
+  return {
+    ok: true,
+    message:
+      used > cap
+        ? `${channel.provider} daily cap set to ${mmk(cap)} — today's ${mmk(used)} already exceeds it, so new checkouts are blocked until tomorrow`
+        : `${channel.provider} daily cap set to ${mmk(cap)} (${mmk(Math.max(0, cap - used))} left today)`,
+  };
 }
 
 export function updateChannelFee(id: string, feePercent: number): ActionResult {

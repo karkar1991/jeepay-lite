@@ -8,14 +8,17 @@ export function ChannelControls({
   provider,
   enabled,
   feePercent,
+  dailyCap,
 }: {
   id: string;
   provider: string;
   enabled: boolean;
   feePercent: number;
+  dailyCap: number;
 }) {
   const router = useRouter();
   const [fee, setFee] = useState(String(feePercent));
+  const [cap, setCap] = useState(String(dailyCap));
   const [message, setMessage] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -62,6 +65,23 @@ export function ChannelControls({
         </label>
         <button className="btn small" disabled={pending} onClick={() => send({ feePercent: Number(fee) })} type="button">
           Save fee
+        </button>
+      </div>
+
+      <div className="row-between" style={{ alignItems: "flex-end" }}>
+        <label className="field" style={{ maxWidth: 200 }}>
+          Daily cap (MMK)
+          <input
+            type="number"
+            step="1000"
+            min="0"
+            value={cap}
+            onChange={(e) => setCap(e.target.value)}
+          />
+          <span className="hint">Hard stop on new checkouts once reached.</span>
+        </label>
+        <button className="btn small" disabled={pending} onClick={() => send({ dailyCap: Number(cap) })} type="button">
+          Save cap
         </button>
       </div>
 
