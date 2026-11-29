@@ -35,6 +35,10 @@ export function newLedgerId(): string {
   return `led_${randomBytes(8).toString("hex")}`;
 }
 
+export function newRefundId(): string {
+  return `rf_${randomBytes(6).toString("hex")}`;
+}
+
 export function newStatementId(): string {
   return `stm_${randomBytes(8).toString("hex")}`;
 }

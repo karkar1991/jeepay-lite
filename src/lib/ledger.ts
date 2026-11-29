@@ -1,12 +1,17 @@
 import { newLedgerId } from "./keys";
 import { getStore, save } from "./store";
-import type { LedgerEntry, LedgerEntryKind, Order } from "./types";
+import { refundedTotal, type LedgerEntry, type LedgerEntryKind, type Order, type Refund } from "./types";
 
 const MAX_LEDGER = 5000;
 
 /** Returns true when an entry of this kind already exists for the order. */
 export function hasEntry(orderRef: string, kind: LedgerEntryKind): boolean {
   return getStore().ledger.some((e) => e.orderRef === orderRef && e.kind === kind);
+}
+
+/** Refund movements already written to the ledger for an order. */
+export function refundEntries(orderRef: string): LedgerEntry[] {
+  return getStore().ledger.filter((e) => e.orderRef === orderRef && e.kind === "order_refunded");
 }
 
 function record(entry: Omit<LedgerEntry, "id" | "at"> & { at?: string }): LedgerEntry {
@@ -17,6 +22,7 @@ function record(entry: Omit<LedgerEntry, "id" | "at"> & { at?: string }): Ledger
     merchantId: entry.merchantId,
     orderRef: entry.orderRef,
     kind: entry.kind,
+    refundId: entry.refundId,
     gross: entry.gross,
     fee: entry.fee,
     net: entry.net,
@@ -44,20 +50,23 @@ export function recordOrderPaid(order: Order, by?: string): LedgerEntry | null {
   });
 }
 
-/** Records a full refund as a reversal of the original payment. Idempotent. */
-export function recordOrderRefunded(order: Order, by?: string): LedgerEntry | null {
-  if (hasEntry(order.ref, "order_refunded")) return null;
-  const amount = order.refund?.amount ?? order.amount;
-  const fee = order.amount > 0 ? Math.round((order.fee * amount) / order.amount) : 0;
+/**
+ * Records one refund movement as a reversal of the payment. Idempotent per
+ * refund id, so several partial refunds on one order each get their own row.
+ */
+export function recordRefund(order: Order, refund: Refund, by?: string): LedgerEntry | null {
+  const store = getStore();
+  if (store.ledger.some((e) => e.refundId === refund.id)) return null;
   return record({
     merchantId: order.merchantId,
     orderRef: order.ref,
     kind: "order_refunded",
-    gross: -amount,
-    fee: -fee,
-    net: -(amount - fee),
-    note: order.refund?.reason ?? "Refund issued",
-    by: by ?? order.refund?.by,
+    refundId: refund.id,
+    gross: -refund.amount,
+    fee: -refund.feeReversed,
+    net: -(refund.amount - refund.feeReversed),
+    note: refund.note,
+    by: by ?? refund.by,
   });
 }
 
@@ -86,11 +95,11 @@ export function reconcile(): ReconcileResult {
   const store = getStore();
   const issues: string[] = [];
 
-  // Duplicate (order, kind) pairs.
+  // A payment is credited once; a refund is recorded once per refund movement.
   const seen = new Set<string>();
   for (const e of store.ledger) {
     if (!e.orderRef) continue;
-    const key = `${e.orderRef}::${e.kind}`;
+    const key = e.kind === "order_refunded" ? `${e.orderRef}::refund::${e.refundId ?? "unlinked"}` : `${e.orderRef}::${e.kind}`;
     if (seen.has(key)) issues.push(`duplicate ledger entry for ${key}`);
     seen.add(key);
   }
@@ -110,10 +119,35 @@ export function reconcile(): ReconcileResult {
         issues.push(`successful order ${order.ref} has no paid ledger entry`);
       }
     }
-    if (order.status === "refunded") {
-      if (!store.ledger.some((e) => e.orderRef === order.ref && e.kind === "order_refunded")) {
-        issues.push(`refunded order ${order.ref} has no refund ledger entry`);
+  }
+
+  // Refund movements: every refund has one ledger row, the rows add up to the
+  // order's refunded total, and a refunded order is refunded in full.
+  for (const order of store.orders) {
+    const refunds = order.refunds ?? [];
+    const total = refundedTotal(order);
+    const ledgerRows = refundEntries(order.ref);
+    const ledgerTotal = -ledgerRows.reduce((sum, e) => sum + e.gross, 0);
+
+    if (total > order.amount) issues.push(`order ${order.ref} refunded more than it was paid (${total} > ${order.amount})`);
+    if (refunds.reduce((sum, r) => sum + r.amount, 0) !== total) {
+      issues.push(`order ${order.ref} refundedAmount disagrees with its refund history`);
+    }
+    if (ledgerTotal !== total) {
+      issues.push(`order ${order.ref} ledger refunds ${ledgerTotal} disagree with refunded total ${total}`);
+    }
+    for (const refund of refunds) {
+      if (!ledgerRows.some((e) => e.refundId === refund.id)) {
+        issues.push(`refund ${refund.id} on ${order.ref} has no ledger entry`);
       }
+    }
+    for (const row of ledgerRows) {
+      if (row.refundId && !refunds.some((r) => r.id === row.refundId)) {
+        issues.push(`ledger refund ${row.id} references unknown refund ${row.refundId}`);
+      }
+    }
+    if (order.status === "refunded" && total !== order.amount) {
+      issues.push(`order ${order.ref} is marked refunded but only ${total} of ${order.amount} was returned`);
     }
   }
 

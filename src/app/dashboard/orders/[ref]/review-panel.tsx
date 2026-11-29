@@ -3,18 +3,33 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { mmk } from "@/lib/format";
+import { REFUND_REASON_LABEL, type RefundReasonCode } from "@/lib/types";
 
 type Props = {
   ref_: string;
   status: string;
   amount: number;
+  refundable: number;
+  refundedAmount: number;
   senderPhone?: string;
   last5?: string;
 };
 
-export function ReviewPanel({ ref_, status, amount, senderPhone, last5 }: Props) {
+const REASONS = Object.keys(REFUND_REASON_LABEL) as RefundReasonCode[];
+
+export function ReviewPanel({
+  ref_,
+  status,
+  amount,
+  refundable,
+  refundedAmount,
+  senderPhone,
+  last5,
+}: Props) {
   const router = useRouter();
   const [note, setNote] = useState("");
+  const [refundAmount, setRefundAmount] = useState(String(refundable));
+  const [reasonCode, setReasonCode] = useState<RefundReasonCode>("customer_cancelled");
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -22,10 +37,15 @@ export function ReviewPanel({ ref_, status, amount, senderPhone, last5 }: Props)
   async function act(action: "approve" | "reject" | "refund") {
     setError(null);
     setDone(null);
+    const body: Record<string, unknown> = { action, note };
+    if (action === "refund") {
+      body.amount = Number(refundAmount);
+      body.reasonCode = reasonCode;
+    }
     const res = await fetch(`/api/orders/${encodeURIComponent(ref_)}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action, note }),
+      body: JSON.stringify(body),
     });
     const data = (await res.json()) as { ok: boolean; message: string };
     if (!data.ok) {
@@ -38,6 +58,8 @@ export function ReviewPanel({ ref_, status, amount, senderPhone, last5 }: Props)
   }
 
   const reviewable = status === "awaiting_verification" || status === "pending";
+  const parsed = Number(refundAmount);
+  const validAmount = Number.isFinite(parsed) && parsed > 0 && Math.round(parsed) <= refundable;
 
   return (
     <div className="card">
@@ -57,6 +79,14 @@ export function ReviewPanel({ ref_, status, amount, senderPhone, last5 }: Props)
           <dd className="mono">{senderPhone ?? "—"}</dd>
           <dt>Transaction end</dt>
           <dd className="mono">{last5 ? `…${last5}` : "—"}</dd>
+          {refundedAmount > 0 ? (
+            <>
+              <dt>Refunded</dt>
+              <dd>
+                {mmk(refundedAmount)} <span className="muted small">of {mmk(amount)}</span>
+              </dd>
+            </>
+          ) : null}
         </dl>
 
         <p className="small muted" style={{ margin: 0 }}>
@@ -85,23 +115,54 @@ export function ReviewPanel({ ref_, status, amount, senderPhone, last5 }: Props)
               </button>
             </div>
           </>
-        ) : status === "successful" ? (
+        ) : status === "successful" && refundable > 0 ? (
           <>
             <label className="field">
-              Refund reason
+              Refund amount (MMK)
+              <input
+                type="number"
+                min={1}
+                max={refundable}
+                step={1}
+                value={refundAmount}
+                onChange={(e) => setRefundAmount(e.target.value)}
+              />
+              <span className="hint">
+                {mmk(refundable)} of this payment is still refundable. Leave the full amount for a complete refund.
+              </span>
+            </label>
+            <label className="field">
+              Reason
+              <select value={reasonCode} onChange={(e) => setReasonCode(e.target.value as RefundReasonCode)}>
+                {REASONS.map((code) => (
+                  <option key={code} value={code}>
+                    {REFUND_REASON_LABEL[code]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Note
               <input
                 type="text"
                 value={note}
                 placeholder="Customer cancelled the order"
                 onChange={(e) => setNote(e.target.value)}
               />
+              <span className="hint">Added to the ledger row, the order timeline and the audit log.</span>
             </label>
-            <button className="btn danger" disabled={pending} onClick={() => act("refund")}>
-              Issue full refund
+            <button className="btn danger" disabled={pending || !validAmount} onClick={() => act("refund")}>
+              {validAmount && Math.round(parsed) === refundable
+                ? `Refund remaining ${mmk(refundable)}`
+                : `Issue partial refund${validAmount ? ` of ${mmk(Math.round(parsed))}` : ""}`}
             </button>
           </>
         ) : (
-          <div className="notice info">This order is closed — no review action is available.</div>
+          <div className="notice info">
+            {status === "refunded"
+              ? "This payment has been refunded in full — no further action is available."
+              : "This order is closed — no review action is available."}
+          </div>
         )}
 
         {error ? <div className="notice warn">{error}</div> : null}

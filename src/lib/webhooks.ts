@@ -35,17 +35,20 @@ export function signPayload(secret: string, timestamp: string, body: string): st
 }
 
 function orderPayload(order: Order) {
+  const refundedAmount = order.refundedAmount ?? 0;
+  const lastRefund = order.refunds?.[order.refunds.length - 1];
   return {
     ref: order.ref,
     status: order.status,
     provider: order.provider,
     amount: order.amount,
     fee: order.fee,
-    net: Math.max(0, order.amount - order.fee),
+    net: Math.max(0, order.amount - order.fee - refundedAmount),
+    refundedAmount,
     description: order.description,
     createdAt: order.createdAt,
     paidAt: order.payment.verifiedAt ?? null,
-    refundedAt: order.refund?.at ?? null,
+    refundedAt: lastRefund?.at ?? null,
     verifiedBy: order.payment.verifiedBy ?? null,
     payer: {
       phone: order.payment.senderPhone ? maskPhone(order.payment.senderPhone) : null,

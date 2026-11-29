@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { getSessionUser, scopedOrders } from "@/lib/auth";
 import { dateTime, maskPhone, maskTxn, mmk } from "@/lib/format";
 import { getChannelForProvider, getMerchant, getStore } from "@/lib/store";
-import { STATUS_LABEL } from "@/lib/types";
+import { REFUND_REASON_LABEL, STATUS_LABEL, refundableAmount, refundedTotal } from "@/lib/types";
 import { ReviewPanel } from "./review-panel";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +19,8 @@ export default async function OrderDetail({ params }: { params: Promise<{ ref: s
   const merchant = getMerchant(order.merchantId);
   const channel = getChannelForProvider(order.provider);
   const callbacks = getStore().deliveries.filter((d) => d.orderRef === order.ref);
+  const refunds = order.refunds ?? [];
+  const refundedAmount = refundedTotal(order);
 
   return (
     <>
@@ -79,18 +81,58 @@ export default async function OrderDetail({ params }: { params: Promise<{ ref: s
                 <dd>{dateTime(order.createdAt)}</dd>
                 <dt>Expires</dt>
                 <dd>{dateTime(order.expiresAt)}</dd>
-                {order.refund ? (
+                {refundedAmount > 0 ? (
                   <>
-                    <dt>Refund</dt>
+                    <dt>Refunded</dt>
                     <dd>
-                      {mmk(order.refund.amount)} · {order.refund.reason}{" "}
-                      <span className="muted small">({dateTime(order.refund.at)})</span>
+                      {mmk(refundedAmount)} of {mmk(order.amount)}{" "}
+                      {order.status !== "refunded" ? (
+                        <span className="muted small">({mmk(refundableAmount(order))} still refundable)</span>
+                      ) : null}
                     </dd>
                   </>
                 ) : null}
               </dl>
             </div>
           </div>
+
+          {refunds.length ? (
+            <div className="card">
+              <div className="card-head">
+                <h2>Refund history</h2>
+                <span className="sub">Each refund writes its own ledger reversal</span>
+              </div>
+              <div className="card-body tight">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>When</th>
+                      <th className="num">Amount</th>
+                      <th className="num">Fee returned</th>
+                      <th>Reason</th>
+                      <th>By</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...refunds].reverse().map((refund) => (
+                      <tr key={refund.id}>
+                        <td className="muted small">{dateTime(refund.at)}</td>
+                        <td className="num">{mmk(refund.amount)}</td>
+                        <td className="num">{mmk(refund.feeReversed)}</td>
+                        <td>
+                          {REFUND_REASON_LABEL[refund.reasonCode]}
+                          {refund.note && refund.note !== REFUND_REASON_LABEL[refund.reasonCode] ? (
+                            <div className="muted small">{refund.note}</div>
+                          ) : null}
+                        </td>
+                        <td className="muted small">{refund.by}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
 
           <div className="card">
             <div className="card-head">
@@ -222,6 +264,8 @@ export default async function OrderDetail({ params }: { params: Promise<{ ref: s
             ref_={order.ref}
             status={order.status}
             amount={order.amount}
+            refundable={refundableAmount(order)}
+            refundedAmount={refundedAmount}
             senderPhone={order.payment.senderPhone ? maskPhone(order.payment.senderPhone) : undefined}
             last5={order.payment.txnId?.slice(-5)}
           />

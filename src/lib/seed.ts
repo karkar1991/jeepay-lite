@@ -305,12 +305,18 @@ export function seedStore(now = new Date()): Store {
 
       if (status === "refunded") {
         const refundAt = new Date(paid.getTime() + 86400000 + Math.floor(rand() * 3600000));
-        order.refund = {
-          amount,
-          at: refundAt.toISOString(),
-          reason: "Customer cancelled the order",
-          by: "Ops · May Thu",
-        };
+        order.refunds = [
+          {
+            id: `rf_seed_${orderRef}`,
+            amount,
+            feeReversed: fee,
+            reasonCode: "customer_cancelled",
+            note: "Customer cancelled the order",
+            at: refundAt.toISOString(),
+            by: "Ops · May Thu",
+          },
+        ];
+        order.refundedAmount = amount;
         timeline.push({
           at: refundAt.toISOString(),
           label: "Refund issued",

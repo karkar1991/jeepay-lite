@@ -304,6 +304,50 @@ try {
     `${finalLedger.data?.reconcile?.issues?.length ?? 0} issue(s)`,
   );
 
+  // --- partial refunds ---
+  const overRefund = await post(`/api/orders/${ref}`, { action: "refund", amount: 999999 }, { cookie: opsCookie });
+  check("refund above the paid amount is rejected", overRefund.status === 400, overRefund.data?.message ?? "");
+
+  const partial = await post(
+    `/api/orders/${ref}`,
+    { action: "refund", amount: 10000, reasonCode: "customer_cancelled", note: "Smoke: partial refund" },
+    { cookie: opsCookie },
+  );
+  check(
+    "partial refund leaves the order open",
+    partial.status === 200 && partial.data?.order?.status === "successful" && partial.data?.order?.refundedAmount === 10000,
+    partial.data?.message ?? "",
+  );
+
+  const refundLedger = await request("/api/ledger", { cookie: opsCookie });
+  const partialRow = refundLedger.data?.entries?.find((e) => e.orderRef === ref && e.kind === "order_refunded");
+  check(
+    "partial refund writes its own ledger row",
+    partialRow?.gross === -10000 && refundLedger.data?.reconcile?.ok === true,
+    `${partialRow?.gross ?? "no row"} · ${refundLedger.data?.reconcile?.issues?.length ?? 0} issue(s)`,
+  );
+
+  const remainder = await post(
+    `/api/orders/${ref}`,
+    { action: "refund", amount: 48500, reasonCode: "duplicate_charge" },
+    { cookie: opsCookie },
+  );
+  check(
+    "refunding the remainder closes the order",
+    remainder.status === 200 && remainder.data?.order?.status === "refunded" && remainder.data?.order?.refundedAmount === 58500,
+    remainder.data?.message ?? "",
+  );
+
+  const afterFull = await post(`/api/orders/${ref}`, { action: "refund", amount: 1 }, { cookie: opsCookie });
+  check("a fully refunded order cannot be refunded again", afterFull.status === 400);
+
+  const refundedLedger = await request("/api/ledger", { cookie: opsCookie });
+  check(
+    "ledger reconciles after partial and full refunds",
+    refundedLedger.data?.reconcile?.ok === true,
+    `${refundedLedger.data?.reconcile?.issues?.length ?? 0} issue(s)`,
+  );
+
   const logout = await post("/api/auth", { action: "logout" }, { cookie: opsCookie });
   const afterLogout = await request("/dashboard", { cookie: opsCookie });
   check(

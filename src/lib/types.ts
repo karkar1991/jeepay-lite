@@ -27,6 +27,40 @@ export type TimelineEntry = {
   detail?: string;
 };
 
+export type RefundReasonCode =
+  | "customer_cancelled"
+  | "duplicate_charge"
+  | "wrong_amount"
+  | "undelivered"
+  | "fraud_suspected"
+  | "other";
+
+export const REFUND_REASON_LABEL: Record<RefundReasonCode, string> = {
+  customer_cancelled: "Customer cancelled the order",
+  duplicate_charge: "Duplicate charge",
+  wrong_amount: "Wrong amount charged",
+  undelivered: "Goods or service not delivered",
+  fraud_suspected: "Suspected fraud",
+  other: "Other (see note)",
+};
+
+/**
+ * One refund movement. Partial refunds are recorded individually so the ledger,
+ * the fee reversal and the audit trail stay exact when money goes back in more
+ * than one piece.
+ */
+export type Refund = {
+  id: string;
+  /** Refunded amount in MMK. */
+  amount: number;
+  /** Platform fee given back with this refund (proportional to the amount). */
+  feeReversed: number;
+  reasonCode: RefundReasonCode;
+  note: string;
+  at: string;
+  by: string;
+};
+
 export type Order = {
   ref: string;
   merchantId: string;
@@ -41,8 +75,22 @@ export type Order = {
   returnUrl?: string;
   payment: PaymentDetails;
   timeline: TimelineEntry[];
-  refund?: { amount: number; at: string; reason: string; by: string };
+  /** Every refund issued against this order, oldest first. */
+  refunds?: Refund[];
+  /** Total refunded so far (MMK). Equals `amount` once fully refunded. */
+  refundedAmount?: number;
 };
+
+/** Total already refunded, tolerant of stores written before partial refunds. */
+export function refundedTotal(order: Order): number {
+  if (typeof order.refundedAmount === "number") return order.refundedAmount;
+  return (order.refunds ?? []).reduce((sum, refund) => sum + refund.amount, 0);
+}
+
+/** How much of this order can still be refunded (MMK). */
+export function refundableAmount(order: Order): number {
+  return Math.max(0, order.amount - refundedTotal(order));
+}
 
 export type Channel = {
   id: string;
@@ -130,6 +178,8 @@ export type LedgerEntry = {
   merchantId: string;
   orderRef: string | null;
   kind: LedgerEntryKind;
+  /** Set on refund rows: the refund movement this entry reverses. */
+  refundId?: string;
   /** Gross order amount (MMK). */
   gross: number;
   /** Platform fee (MMK). */

@@ -1,8 +1,18 @@
 import { isDemo } from "./env";
 import { dayKey, isValidMmPhone, mmk, normalizePhone } from "./format";
+import { newRefundId } from "./keys";
 import { findOrder, getChannelForProvider, getStore, save, touch } from "./store";
-import { recordOrderPaid, recordOrderRefunded } from "./ledger";
-import { PROVIDERS, type Order, type Provider } from "./types";
+import { recordOrderPaid, recordRefund } from "./ledger";
+import {
+  PROVIDERS,
+  REFUND_REASON_LABEL,
+  refundableAmount,
+  refundedTotal,
+  type Order,
+  type Provider,
+  type Refund,
+  type RefundReasonCode,
+} from "./types";
 
 export type ActionResult = {
   ok: boolean;
@@ -359,23 +369,89 @@ export function confirmStatementPayment(
   return { ok: true, message: "Payment matched to the statement", order };
 }
 
-export function refundOrder(ref: string, reason?: string): ActionResult {
-  const order = findOrder(ref);
-  if (!order) return { ok: false, message: "Order not found" };
-  if (order.status !== "successful") return { ok: false, message: "Only successful payments can be refunded" };
+const REFUND_REASONS = Object.keys(REFUND_REASON_LABEL) as RefundReasonCode[];
 
+function normalizeReasonCode(input?: string): RefundReasonCode {
+  return REFUND_REASONS.includes(input as RefundReasonCode) ? (input as RefundReasonCode) : "other";
+}
+
+/**
+ * Issues a full or partial refund. Partial refunds are first-class: each one is
+ * stored on the order, reverses its proportional share of the platform fee and
+ * writes its own ledger row, so several refunds on one payment stay exact.
+ * A refund that clears the remaining balance closes the order as refunded.
+ */
+export function refundOrder(
+  ref: string,
+  input: { amount?: number; reasonCode?: string; note?: string; by?: string } = {},
+): ActionResult {
+  const order = findOrder(ref);
+  if (!order) return { ok: false, code: 404, message: "Order not found" };
+  if (order.status === "refunded") {
+    return { ok: false, message: "This payment has already been refunded in full" };
+  }
+  if (order.status !== "successful") {
+    return { ok: false, message: "Only successful payments can be refunded" };
+  }
+
+  const remaining = refundableAmount(order);
+  if (remaining <= 0) {
+    return { ok: false, message: "There is nothing left to refund on this payment" };
+  }
+
+  const amount = input.amount === undefined ? remaining : Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { ok: false, code: 400, message: "Refund amount must be more than 0 MMK" };
+  }
+  if (amount > remaining) {
+    return {
+      ok: false,
+      code: 400,
+      message: `Only ${mmk(remaining)} of this ${mmk(order.amount)} payment can still be refunded`,
+    };
+  }
+
+  const refunds = order.refunds ?? [];
+  const reversedSoFar = refunds.reduce((sum, r) => sum + r.feeReversed, 0);
+  // The last refund takes the rounding remainder so fee reversals always add up
+  // to exactly the fee that was earned on the payment.
+  const feeReversed =
+    amount === remaining
+      ? Math.max(0, order.fee - reversedSoFar)
+      : Math.round((order.fee * amount) / order.amount);
+
+  const reasonCode = normalizeReasonCode(input.reasonCode);
   const at = new Date().toISOString();
-  order.status = "refunded";
-  order.refund = {
-    amount: order.amount,
+  const refund: Refund = {
+    id: newRefundId(),
+    amount,
+    feeReversed,
+    reasonCode,
+    note: input.note?.trim() || REFUND_REASON_LABEL[reasonCode],
     at,
-    reason: reason?.trim() || "Refund requested by merchant",
-    by: "Ops console",
+    by: input.by?.trim() || "Ops console",
   };
-  touch(order, "Refund issued", order.refund.reason);
+
+  const totalRefunded = refundedTotal(order) + amount;
+  order.refunds = [...refunds, refund];
+  order.refundedAmount = totalRefunded;
+  const full = totalRefunded >= order.amount;
+  if (full) order.status = "refunded";
+
+  touch(
+    order,
+    full ? "Full refund issued" : "Partial refund issued",
+    `${mmk(amount)} · ${REFUND_REASON_LABEL[reasonCode]}${refund.note !== REFUND_REASON_LABEL[reasonCode] ? ` · ${refund.note}` : ""}`,
+  );
   save();
-  recordOrderRefunded(order, "Ops console");
-  return { ok: true, message: "Refund recorded", order };
+  recordRefund(order, refund, refund.by);
+  return {
+    ok: true,
+    message: full
+      ? `Full refund of ${mmk(amount)} recorded`
+      : `Partial refund of ${mmk(amount)} recorded — ${mmk(order.amount - totalRefunded)} still refundable`,
+    order,
+  };
 }
 
 export function setChannelEnabled(id: string, enabled: boolean): ActionResult {

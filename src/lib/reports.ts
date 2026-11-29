@@ -41,9 +41,9 @@ export function summarize(orders: Order[], provider: Provider | "All" = "All"): 
       summary.fee += order.fee;
       summary.net += order.amount - order.fee;
     }
-    if (order.status === "refunded" && order.refund) {
-      summary.refunds += order.refund.amount;
-      summary.net -= order.refund.amount;
+    if (order.refundedAmount) {
+      summary.refunds += order.refundedAmount;
+      summary.net -= order.refundedAmount;
     }
   }
 

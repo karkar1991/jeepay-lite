@@ -14,7 +14,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ ref: strin
   if (!limited.ok) return tooMany(limited.retryAfter);
 
   const { ref } = await ctx.params;
-  let body: { action?: string; note?: string } = {};
+  let body: { action?: string; note?: string; amount?: number; reasonCode?: string } = {};
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -26,7 +26,12 @@ export async function POST(request: Request, ctx: { params: Promise<{ ref: strin
     action === "approve" || action === "reject"
       ? reviewOrder(ref, action, body.note)
       : action === "refund"
-        ? refundOrder(ref, body.note)
+        ? refundOrder(ref, {
+            amount: body.amount,
+            reasonCode: body.reasonCode,
+            note: body.note,
+            by: guarded.user.email,
+          })
         : { ok: false, message: "Unknown action" };
 
   if (!result.order && !result.ok) {

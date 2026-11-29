@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { hashApiKey, open, secretHint, seal } from "./crypto";
-import { apiKeyPrefix, newApiKey, newLedgerId, newWebhookSecret } from "./keys";
+import { apiKeyPrefix, newApiKey, newLedgerId, newRefundId, newWebhookSecret } from "./keys";
 import { seedStore } from "./seed";
 import type { Channel, Merchant, Order, Store } from "./types";
 
@@ -95,6 +95,37 @@ function migrate(store: Store): boolean {
     }
   }
 
+  // Refunds used to be a single object on the order. Turn it into a history row
+  // so partial refunds can be tracked and reversed one movement at a time.
+  type LegacyRefund = { amount: number; at: string; reason: string; by: string };
+  for (const order of store.orders as (Order & { refund?: LegacyRefund })[]) {
+    if (!Array.isArray(order.refunds)) {
+      order.refunds = [];
+      changed = true;
+    }
+    const legacy = order.refund;
+    if (legacy) {
+      const amount = Math.round(legacy.amount ?? order.amount);
+      const feeReversed = order.amount > 0 ? Math.round((order.fee * amount) / order.amount) : 0;
+      order.refunds.push({
+        id: newRefundId(),
+        amount,
+        feeReversed,
+        reasonCode: "other",
+        note: legacy.reason,
+        at: legacy.at,
+        by: legacy.by,
+      });
+      delete order.refund;
+      changed = true;
+    }
+    const total = order.refunds.reduce((sum, refund) => sum + refund.amount, 0);
+    if (order.refundedAmount !== total) {
+      order.refundedAmount = total;
+      changed = true;
+    }
+  }
+
   // Backfill ledger entries for orders that predate the ledger. Only terminal
   // (successful/refunded) orders produce entries; pending/failed/expired do not.
   if (!Array.isArray(store.ledger)) {
@@ -121,26 +152,40 @@ function migrate(store: Store): boolean {
         changed = true;
       }
     }
-    if (order.status === "refunded" && order.refund) {
-      const key = `${order.ref}::order_refunded`;
-      if (!existing.has(key)) {
-        const amount = order.refund.amount ?? order.amount;
-        const fee = order.amount > 0 ? Math.round((order.fee * amount) / order.amount) : 0;
+  }
+
+  // One ledger row per refund movement. Rows written before refund ids existed
+  // are adopted instead of re-created, so migrating never double-counts money.
+  for (const order of store.orders) {
+    const unlinked = store.ledger.filter(
+      (e) => e.orderRef === order.ref && e.kind === "order_refunded" && !e.refundId,
+    );
+    for (const refund of order.refunds ?? []) {
+      if (store.ledger.some((e) => e.refundId === refund.id)) continue;
+      const adopted = unlinked.shift();
+      if (adopted) {
+        adopted.refundId = refund.id;
+        adopted.gross = -refund.amount;
+        adopted.fee = -refund.feeReversed;
+        adopted.net = -(refund.amount - refund.feeReversed);
+        adopted.note = refund.note;
+        adopted.by = refund.by;
+      } else {
         store.ledger.unshift({
           id: newLedgerId(),
-          at: order.refund.at,
+          at: refund.at,
           merchantId: order.merchantId,
           orderRef: order.ref,
           kind: "order_refunded",
-          gross: -amount,
-          fee: -fee,
-          net: -(amount - fee),
-          note: order.refund.reason,
-          by: order.refund.by,
+          refundId: refund.id,
+          gross: -refund.amount,
+          fee: -refund.feeReversed,
+          net: -(refund.amount - refund.feeReversed),
+          note: refund.note,
+          by: refund.by,
         });
-        existing.add(key);
-        changed = true;
       }
+      changed = true;
     }
   }
 
