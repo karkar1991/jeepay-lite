@@ -201,6 +201,18 @@ export function verifyPayment(ref: string, input: { senderPhone: string; last5: 
   const order = findOrder(ref);
   if (!order) return { ok: false, message: "Order not found" };
 
+  // Live payments are confirmed by operations against the wallet statement. A payer
+  // who knows their own receipt details must never be able to mark an order paid
+  // before the money is actually seen in the receiving account.
+  if (!isDemo()) {
+    return {
+      ok: false,
+      code: 403,
+      message:
+        "Transfers are confirmed by the merchant against the wallet statement — the payer cannot verify their own payment",
+    };
+  }
+
   if (order.status === "successful" || order.status === "refunded") {
     return { ok: false, message: "This payment is already verified" };
   }

@@ -44,11 +44,18 @@ export async function POST(request: Request, ctx: { params: Promise<{ ref: strin
     body = {};
   }
 
-  // Demo-only helpers are refused server-side in live mode, not just hidden in
-  // the UI. A live deployment must not let a payer auto-verify or fail an order.
-  if (!isDemo() && (body.action === "autoverify" || body.action === "fail" || body.action === "renew")) {
+  // Everything that could make a live order look paid without money arriving is
+  // refused server-side, not just hidden in the UI: the payer may record a transfer
+  // (record/pending), but only operations or the statement matcher confirm it.
+  if (!isDemo() && (body.action === "autoverify" || body.action === "verify" || body.action === "fail" || body.action === "renew")) {
     return NextResponse.json(
-      { ok: false, message: "That action is only available in demo mode" },
+      {
+        ok: false,
+        message:
+          body.action === "verify"
+            ? "Transfers are confirmed by the merchant against the wallet statement — the payer cannot verify their own payment"
+            : "That action is only available in demo mode",
+      },
       { status: 403 },
     );
   }

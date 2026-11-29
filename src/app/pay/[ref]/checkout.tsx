@@ -129,7 +129,9 @@ export function Checkout({
 
         <div className="stepper">
           <span className={recorded || paid ? "" : "on"}>01 · Payment</span>
-          <span className={recorded || paid ? "on" : ""}>02 · Verification</span>
+          <span className={paid || (demo && recorded) ? "on" : ""}>
+            02 · {demo ? "Verification" : "Merchant check"}
+          </span>
         </div>
 
         {paid ? (
@@ -187,7 +189,9 @@ export function Checkout({
                 <h4>Payment</h4>
                 <p>
                   {recorded
-                    ? "Transfer recorded — continue to verification."
+                    ? demo
+                      ? "Transfer recorded — continue to verification."
+                      : "Transfer recorded — the merchant confirms it against the wallet statement."
                     : demo
                       ? "Record a sample payment, then verify the receipt details."
                       : "Enter the sender number and transaction ID from your transfer receipt."}
@@ -264,6 +268,8 @@ export function Checkout({
               </div>
             )}
 
+            {demo ? (
+              <>
             <div className="checkout-divider" />
 
             <div className="step-head">
@@ -343,6 +349,20 @@ export function Checkout({
                 {busy === "verify" ? "Checking…" : "Verify payment →"}
               </button>
             </form>
+              </>
+            ) : recorded ? (
+              <>
+                <div className="checkout-divider" />
+                <div className="notice info">
+                  <strong>Transfer recorded.</strong> The merchant confirms it against the wallet statement, and this
+                  checkout shows paid as soon as your transfer is matched. Keep order{" "}
+                  <span className="mono">{order.ref}</span> if you need to contact the merchant.
+                </div>
+                <p className="small muted" style={{ margin: "10px 0 0" }}>
+                  Nothing else is needed from you. There is no wallet login and no card details on this page.
+                </p>
+              </>
+            ) : null}
 
             {feedback ? (
               <div className={`notice ${feedback.ok ? "ok" : "warn"}`} style={{ marginTop: 12 }}>
@@ -362,7 +382,7 @@ export function Checkout({
 
             <div style={{ display: "flex", justifyContent: "space-between", marginTop: 10 }}>
               <span className="small muted">Expires {shortDateTime(order.expiresAt)}</span>
-              <span className="small muted">Max 3 attempts</span>
+              <span className="small muted">{demo ? "Max 3 attempts" : "One transfer report per order"}</span>
             </div>
           </>
         )}

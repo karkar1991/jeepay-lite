@@ -1,18 +1,19 @@
 # Jeepay Lite — Myanmar payment operations
 
 A small, self-hosted payment-ops console for Myanmar wallet transfers. Merchants create orders over an API, payers
-land on a hosted checkout, and the platform verifies the transfer **by hand** — sender wallet number plus the last 5
-digits of the transaction — then tells the merchant with a signed webhook.
+land on a hosted checkout and report the details from their own transfer receipt, and operations confirm the money
+**by hand** against an imported wallet statement — then tell the merchant with a signed webhook.
+
+A payer never confirms their own payment outside demo mode: knowing the sender number and transaction ID is not
+proof the transfer reached the receiving account.
 
 No wallet or bank API is called, no wallet login is stored, and nothing is scraped.
 
-```
-Payer ──► /pay/CUR-XXXX ──► record transfer ──► verify details
-                                                  │
-Merchant ──► POST /api/orders (x-api-key) ────────┤
-                                                  ▼
-                        signed POST to the merchant callback (retried with backoff)
-```
+```Payer ──► /pay/CUR-XXXX ──► record transfer details ──► awaiting confirmation
+                                                              │
+Operations ──► statement import or manual review ─────────────┤
+                                                              ▼
+             verified ──► signed POST to the merchant callback (retried with backoff)```
 
 ## Stack
 
@@ -31,10 +32,13 @@ npm run dev        # http://localhost:3002
 Checkout modes:
 
 - **Demo (`DEMO_MODE=true`, default)** — the server invents sample sender/transaction details, reveals them for the
-  autofill button, and allows the simulated-failure, auto-verify and new-demo-order helpers.
-- **Live (`DEMO_MODE=false`)** — the payer must enter the sender wallet number and transaction ID from their own
-  receipt. The demo helpers return `403` from the API, and payments are confirmed by operations against the imported
-  statement. No wallet login or API key is involved in either mode.
+  autofill button, lets the payer run the phone + last-5 verification step themselves, and allows the
+  simulated-failure, auto-verify and new-demo-order helpers.
+- **Live (`DEMO_MODE=false`)** — the payer only enters the sender wallet number and transaction ID from their own
+  receipt and the order stays `awaiting_verification`; there is no payer-side verification step. Operations confirm
+  the money by importing the wallet statement (auto-matched) or approving the order by hand. Auto-verify, payer
+  verification, simulated failure and new-demo-order all return `403` from the API, not just from the UI. No wallet
+  login or API key is involved in either mode.
 
 Demo accounts (created by the seed, demo mode only):
 
@@ -53,7 +57,7 @@ Copy `.env.example` to `.env.local`:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `APP_SECRET` | generated `.data/app.key` | key that seals webhook signing secrets |
-| `DEMO_MODE` | `true` | demo checkout: sample transfer details, simulated failure, auto-verify and new-demo-order actions |
+| `DEMO_MODE` | `true` | demo checkout: sample transfer details, payer self-verification, simulated failure, auto-verify and new-demo-order actions |
 | `PAYER_RETENTION_DAYS` | `180` | payer phone + txn cleared from final orders after this |
 | `SECRET_GRACE_HOURS` | `24` | how long a rotated webhook secret waits before it signs |
 
@@ -138,7 +142,8 @@ curl -X POST "$APP_URL/api/reconcile/import" \
 | Roles | ops sees everything; merchant users are scoped to one merchant, and are read-only on orders |
 | API keys | SHA-256 at rest, prefix lookup + timing-safe compare, shown once |
 | Webhook secrets | AES-256-GCM sealed with `APP_SECRET` (or `.data/app.key`, 0600), shown once |
-| Demo helpers | `DEMO_MODE=false` refuses auto-verify, simulated failure and new-demo-order at the API (403), not only in the UI |
+| Payer cannot self-confirm | `DEMO_MODE=false` refuses payer verification too: an order becomes `successful` only from an ops approval or a statement match |
+| Demo helpers | `DEMO_MODE=false` refuses auto-verify, payer verification, simulated failure and new-demo-order at the API (403), not only in the UI |
 | Duplicate transfers | one wallet transaction ID may be recorded against only one order, per provider |
 | PII | payer phone masked in payload and UI; cleared from final orders after the retention window |
 | Abuse | per-IP/per-key fixed-window limits on login, checkout, creates, ops actions |

@@ -1,7 +1,8 @@
 /**
- * Demo mode keeps the sample-checkout helpers (revealed test data, autofill and
- * simulated failure) available. Set DEMO_MODE=false for anything real: the payer
- * then has to read the reference off their own transfer receipt.
+ * Demo mode keeps the sample-checkout helpers (revealed test data, autofill, payer
+ * self-verification and simulated failure) available. Set DEMO_MODE=false for
+ * anything real: the payer can only record the details from their own transfer
+ * receipt, and operations confirm the money against the wallet statement.
  */
 export function isDemo(): boolean {
   return (process.env.DEMO_MODE ?? "true").trim().toLowerCase() !== "false";
